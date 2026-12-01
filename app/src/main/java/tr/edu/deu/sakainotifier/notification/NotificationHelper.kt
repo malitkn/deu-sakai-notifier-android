@@ -297,4 +297,52 @@ object NotificationHelper {
             e.printStackTrace()
         }
     }
+
+    /**
+     * Alerts the user when background authentication fails (e.g., password changed or 401/403 after re-login)
+     * so they can update their credentials in the app.
+     */
+    fun showAuthFailureNotification(
+        context: Context,
+        serviceName: String,
+        accountUsername: String?,
+        reason: String
+    ) {
+        createNotificationChannel(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val accountPrefix = accountUsername?.substringBefore("@")?.takeIf { it.isNotBlank() }
+        val notifId = "auth_fail_${serviceName}_${accountPrefix.orEmpty()}".hashCode()
+
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (accountPrefix != null) {
+            "🔐 [$accountPrefix] $serviceName Oturum Hatası"
+        } else {
+            "🔐 $serviceName Oturum Hatası"
+        }
+        val message = "$reason Lütfen uygulamayı açıp şifrenizi güncelleyin."
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_SAKAI)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (e: SecurityException) {
+            e.printStackTrace()
+        }
+    }
 }

@@ -5,23 +5,51 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import org.json.JSONArray
+import java.security.KeyStore
 import java.util.Calendar
+import tr.edu.deu.sakainotifier.data.api.SakaiSession
 import tr.edu.deu.sakainotifier.data.model.SakaiAccount
 
 class SecurePreferencesManager(context: Context) {
 
-    private val prefs: SharedPreferences = try {
+    private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
+
+    private fun createEncryptedPrefs(appContext: Context): SharedPreferences {
+        return try {
+            buildEncryptedPrefs(appContext)
+        } catch (e: Exception) {
+            // Never fall back to plaintext SharedPreferences (e.g. on AEADBadTagException after restore).
+            // Wipe corrupted encrypted prefs + AndroidKeyStore master key and recreate cleanly.
+            wipeCorruptedEncryptedPrefs(appContext)
+            buildEncryptedPrefs(appContext)
+        }
+    }
+
+    private fun buildEncryptedPrefs(appContext: Context): SharedPreferences {
         val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             PREFS_FILE_NAME,
             masterKeyAlias,
-            context,
+            appContext,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
-    } catch (e: Exception) {
-        // Fallback for older emulators without hardware KeyStore
-        context.getSharedPreferences(PREFS_FILE_NAME, Context.MODE_PRIVATE)
+    }
+
+    private fun wipeCorruptedEncryptedPrefs(appContext: Context) {
+        try {
+            appContext.deleteSharedPreferences(PREFS_FILE_NAME)
+        } catch (_: Exception) {
+        }
+        try {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore")
+            keyStore.load(null)
+            val alias = MasterKeys.AES256_GCM_SPEC.keystoreAlias
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     companion object {
@@ -34,6 +62,11 @@ class SecurePreferencesManager(context: Context) {
         private const val KEY_MAIL_MONITORING_ACTIVE = "key_mail_monitoring_active"
         private const val KEY_LAST_CHECK_TIME = "key_last_check_timestamp"
         private const val KEY_NIGHT_QUIET_HOURS = "key_night_quiet_hours_enabled"
+        private const val KEY_SAKAI_SESSION_ID_PREFIX = "key_sakai_session_id_"
+        private const val KEY_SAKAI_AFFINITY_PREFIX = "key_sakai_affinity_"
+        private const val KEY_OBS_PHPSESSID_PREFIX = "key_obs_phpsessid_"
+        private const val KEY_AUTH_FAIL_NOTIFY_PREFIX = "key_auth_fail_notify_"
+        private const val AUTH_FAIL_COOLDOWN_MS = 12 * 60 * 60 * 1000L // 12 hours
 
         // ENFORCED ARCHITECTURAL MINIMUM: 20 Minutes
         const val MIN_POLL_INTERVAL_MINUTES = 20
@@ -154,12 +187,85 @@ class SecurePreferencesManager(context: Context) {
         val current = getAccounts().toMutableList()
         current.removeAll { it.username.equals(usernameToRemove.trim(), ignoreCase = true) }
         saveAccounts(current)
+        clearSessionCookies(usernameToRemove)
         if (current.isNotEmpty()) {
             username = current.first().username
             password = current.first().password
         } else {
             clearCredentials()
         }
+    }
+
+    private fun normalizeSessionUserKey(username: String): String {
+        return username.trim().lowercase().substringBefore("@")
+    }
+
+    fun getSakaiSession(username: String): SakaiSession? {
+        val suffix = normalizeSessionUserKey(username)
+        if (suffix.isBlank()) return null
+        val sessionId = prefs.getString("$KEY_SAKAI_SESSION_ID_PREFIX$suffix", null)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val affinity = prefs.getString("$KEY_SAKAI_AFFINITY_PREFIX$suffix", null)
+            ?.takeIf { it.isNotBlank() }
+        return SakaiSession(sakai2SessionId = sessionId, sakaiAffinity = affinity)
+    }
+
+    fun saveSakaiSession(username: String, session: SakaiSession?) {
+        val suffix = normalizeSessionUserKey(username)
+        if (suffix.isBlank()) return
+        val editor = prefs.edit()
+        if (session != null && session.sakai2SessionId.isNotBlank()) {
+            editor.putString("$KEY_SAKAI_SESSION_ID_PREFIX$suffix", session.sakai2SessionId)
+            if (!session.sakaiAffinity.isNullOrBlank()) {
+                editor.putString("$KEY_SAKAI_AFFINITY_PREFIX$suffix", session.sakaiAffinity)
+            } else {
+                editor.remove("$KEY_SAKAI_AFFINITY_PREFIX$suffix")
+            }
+        } else {
+            editor.remove("$KEY_SAKAI_SESSION_ID_PREFIX$suffix")
+            editor.remove("$KEY_SAKAI_AFFINITY_PREFIX$suffix")
+        }
+        editor.apply()
+    }
+
+    fun getObsSessionCookie(username: String): String? {
+        val suffix = normalizeSessionUserKey(username)
+        if (suffix.isBlank()) return null
+        return prefs.getString("$KEY_OBS_PHPSESSID_PREFIX$suffix", null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveObsSessionCookie(username: String, cookie: String?) {
+        val suffix = normalizeSessionUserKey(username)
+        if (suffix.isBlank()) return
+        val editor = prefs.edit()
+        if (!cookie.isNullOrBlank()) {
+            editor.putString("$KEY_OBS_PHPSESSID_PREFIX$suffix", cookie)
+        } else {
+            editor.remove("$KEY_OBS_PHPSESSID_PREFIX$suffix")
+        }
+        editor.apply()
+    }
+
+    fun clearSessionCookies(username: String) {
+        saveSakaiSession(username, null)
+        saveObsSessionCookie(username, null)
+    }
+
+    fun shouldNotifyAuthFailure(username: String, service: String): Boolean {
+        val suffix = "${normalizeSessionUserKey(username)}_${service.lowercase()}"
+        val key = "$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix"
+        val lastNotified = prefs.getLong(key, 0L)
+        val now = System.currentTimeMillis()
+        if (now - lastNotified >= AUTH_FAIL_COOLDOWN_MS) {
+            prefs.edit().putLong(key, now).apply()
+            return true
+        }
+        return false
+    }
+
+    fun clearAuthFailureNotified(username: String, service: String) {
+        val suffix = "${normalizeSessionUserKey(username)}_${service.lowercase()}"
+        prefs.edit().remove("$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix").apply()
     }
 
     private fun saveAccounts(accounts: List<SakaiAccount>) {

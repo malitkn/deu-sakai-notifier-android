@@ -8,6 +8,8 @@ import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 import tr.edu.deu.sakainotifier.data.parser.SakaiParser
 import java.io.IOException
 
+class SakaiAuthException(message: String) : Exception(message)
+
 class SakaiApiClient(
     private val authClient: SakaiAuthClient = SakaiAuthClient(),
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -30,19 +32,26 @@ class SakaiApiClient(
 
     suspend fun fetchNotifications(
         username: String,
-        password: String
+        password: String,
+        cachedSession: SakaiSession? = null,
+        onSessionUpdated: ((SakaiSession) -> Unit)? = null
     ): Result<List<SakaiNotification>> = withContext(Dispatchers.IO) {
         val normalizedUser = SakaiUsernameUtils.normalize(username)
         if (sessionUsername != normalizedUser) {
-            currentSession = null
+            currentSession = cachedSession
             sessionUsername = normalizedUser
+        } else if (currentSession == null && cachedSession != null) {
+            currentSession = cachedSession
         }
 
         // Ensure valid session exists
         if (currentSession == null) {
             when (val authRes = authClient.authenticate(normalizedUser, password)) {
-                is AuthResult.Success -> currentSession = authRes.session
-                is AuthResult.InvalidCredentials -> return@withContext Result.failure(Exception(authRes.message))
+                is AuthResult.Success -> {
+                    currentSession = authRes.session
+                    onSessionUpdated?.invoke(authRes.session)
+                }
+                is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(authRes.message))
                 is AuthResult.Error -> return@withContext Result.failure(Exception(authRes.message, authRes.cause))
             }
         }
@@ -76,19 +85,24 @@ class SakaiApiClient(
                     when (val reAuth = authClient.authenticate(normalizedUser, password)) {
                         is AuthResult.Success -> {
                             currentSession = reAuth.session
+                            onSessionUpdated?.invoke(reAuth.session)
                             val retryRequest = request.newBuilder()
                                 .header("Cookie", reAuth.session.toCookieHeader())
                                 .build()
 
                             httpClient.newCall(retryRequest).execute().use { retryResp ->
                                 val retryRawBody = retryResp.body?.string().orEmpty()
+                                if (retryResp.code == 401 || retryResp.code == 403) {
+                                    currentSession = null
+                                    return@withContext Result.failure(SakaiAuthException("Sakai oturumu yenilenemedi (HTTP ${retryResp.code})."))
+                                }
                                 if (!retryResp.isSuccessful) {
                                     return@withContext Result.failure(Exception("Bildirimler alınamadı (HTTP ${retryResp.code}). Detay: ${retryRawBody.take(120)}"))
                                 }
                                 return@withContext Result.success(SakaiParser.parseNotifications(retryRawBody))
                             }
                         }
-                        is AuthResult.InvalidCredentials -> return@withContext Result.failure(Exception(reAuth.message))
+                        is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(reAuth.message))
                         is AuthResult.Error -> return@withContext Result.failure(Exception(reAuth.message, reAuth.cause))
                     }
                 }

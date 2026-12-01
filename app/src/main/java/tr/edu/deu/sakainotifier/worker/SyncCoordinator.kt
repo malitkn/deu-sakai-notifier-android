@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
+import tr.edu.deu.sakainotifier.data.api.SakaiAuthException
 import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
@@ -100,8 +101,17 @@ object SyncCoordinator {
             // 1. Poll Sakai Announcements
             if (checkSakai) {
                 try {
-                    val fetchResult = apiClient.fetchNotifications(account.username, account.password)
+                    val cachedSakaiSession = securePrefs.getSakaiSession(account.username)
+                    val fetchResult = apiClient.fetchNotifications(
+                        username = account.username,
+                        password = account.password,
+                        cachedSession = cachedSakaiSession,
+                        onSessionUpdated = { newSession ->
+                            securePrefs.saveSakaiSession(account.username, newSession)
+                        }
+                    )
                     if (fetchResult.isSuccess) {
+                        securePrefs.clearAuthFailureNotified(account.username, "Sakai")
                         val allNotifications = fetchResult.getOrDefault(emptyList())
                         val tagged = allNotifications.map { it.copy(accountUsername = account.username) }
                         val newNotifications = stateManager.filterNewNotifications(tagged)
@@ -115,7 +125,17 @@ object SyncCoordinator {
                         }
                     } else {
                         val ex = fetchResult.exceptionOrNull()
-                        if (ex is IOException) {
+                        if (ex is SakaiAuthException) {
+                            securePrefs.saveSakaiSession(account.username, null)
+                            if (securePrefs.shouldNotifyAuthFailure(account.username, "Sakai")) {
+                                NotificationHelper.showAuthFailureNotification(
+                                    appContext,
+                                    "Sakai LMS",
+                                    account.username,
+                                    ex.message ?: "Sakai giriş bilgileri geçersiz."
+                                )
+                            }
+                        } else if (ex is IOException) {
                             anyNetworkFailure = true
                         }
                     }
@@ -137,6 +157,7 @@ object SyncCoordinator {
                     )
 
                     if (mailResult.isSuccess) {
+                        securePrefs.clearAuthFailureNotified(account.username, "Webmail")
                         val unreadMails = mailResult.getOrDefault(emptyList())
                         val newMails = stateManager.filterNewEmailNotifications(unreadMails)
 
@@ -144,6 +165,20 @@ object SyncCoordinator {
                             newMailCount += newMails.size
                             NotificationHelper.showEmailNotifications(appContext, newMails, account.username)
                             stateManager.markProcessed(newMails)
+                        }
+                    } else {
+                        val errMsg = mailResult.exceptionOrNull()?.message.orEmpty()
+                        if (errMsg.contains("hatalı", ignoreCase = true) ||
+                            errMsg.contains("kimlik doğrulama", ignoreCase = true)
+                        ) {
+                            if (securePrefs.shouldNotifyAuthFailure(account.username, "Webmail")) {
+                                NotificationHelper.showAuthFailureNotification(
+                                    appContext,
+                                    "Webmail",
+                                    account.username,
+                                    errMsg
+                                )
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -154,11 +189,17 @@ object SyncCoordinator {
             // 3. Poll OBS / DEBİS Grades automatically (no CAPTCHA required)
             if (checkGrades) {
                 try {
-                    val cachedCookie = gradeStateManager.getSessionCookie(account.username)
+                    val cachedCookie = securePrefs.getObsSessionCookie(account.username)
+                        ?: gradeStateManager.getSessionCookie(account.username)?.also { legacyCookie ->
+                            // Migrate legacy plaintext cookie into EncryptedSharedPreferences
+                            securePrefs.saveObsSessionCookie(account.username, legacyCookie)
+                            gradeStateManager.saveSessionCookie(account.username, null)
+                        }
                     val debisRes = debisClient.fetchAllCurrentTermGrades(account, cachedCookie)
                     if (debisRes.isSuccess) {
+                        securePrefs.clearAuthFailureNotified(account.username, "OBS")
                         val (activeCookie, freshGrades) = debisRes.getOrThrow()
-                        gradeStateManager.saveSessionCookie(account.username, activeCookie)
+                        securePrefs.saveObsSessionCookie(account.username, activeCookie)
 
                         if (freshGrades.isNotEmpty()) {
                             if (gradeStateManager.isFirstGradeBoot(account.username) ||
@@ -172,6 +213,19 @@ object SyncCoordinator {
                                 for (diff in differences) {
                                     NotificationHelper.showGradeNotification(appContext, diff, account.username)
                                 }
+                            }
+                        }
+                    } else {
+                        val ex = debisRes.exceptionOrNull()
+                        if (ex is IllegalArgumentException) {
+                            securePrefs.saveObsSessionCookie(account.username, null)
+                            if (securePrefs.shouldNotifyAuthFailure(account.username, "OBS")) {
+                                NotificationHelper.showAuthFailureNotification(
+                                    appContext,
+                                    "OBS / DEBİS",
+                                    account.username,
+                                    ex.message ?: "OBS giriş bilgileri geçersiz."
+                                )
                             }
                         }
                     }
