@@ -1,8 +1,6 @@
 package tr.edu.deu.sakainotifier.worker
 
 import android.content.Context
-import android.content.pm.ServiceInfo
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -26,15 +24,7 @@ class SakaiNotificationWorker(
             .setSilent(true)
             .build()
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(
-                FOREGROUND_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification)
-        }
+        return ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification)
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {

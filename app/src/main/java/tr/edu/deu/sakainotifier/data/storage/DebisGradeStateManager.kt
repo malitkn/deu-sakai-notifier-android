@@ -18,6 +18,112 @@ class DebisGradeStateManager(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     companion object {
+        fun computeDifferences(
+            oldGrades: List<CourseGrade>,
+            freshGrades: List<CourseGrade>
+        ): List<GradeDifference> {
+            if (freshGrades.isEmpty() || oldGrades.isEmpty()) return emptyList()
+
+            val oldTermId = oldGrades.firstOrNull { it.termId.isNotBlank() }?.termId.orEmpty()
+            val newTermId = freshGrades.firstOrNull { it.termId.isNotBlank() }?.termId.orEmpty()
+            if (oldTermId.isNotBlank() && newTermId.isNotBlank() && oldTermId != newTermId) {
+                return emptyList()
+            }
+
+            val oldGradesMap = oldGrades.associateBy { it.courseCode }
+            val differences = mutableListOf<GradeDifference>()
+
+            for (fresh in freshGrades) {
+                val old = oldGradesMap[fresh.courseCode]
+
+                if (old == null) {
+                    for ((evalName, score) in fresh.evaluations) {
+                        if (score.isNotBlank()) {
+                            differences.add(
+                                GradeDifference(
+                                    courseCode = fresh.courseCode,
+                                    courseName = fresh.courseName,
+                                    evaluationType = evalName,
+                                    oldValue = null,
+                                    newValue = score,
+                                    letterGrade = fresh.letterGrade,
+                                    status = fresh.status
+                                )
+                            )
+                        }
+                    }
+                    continue
+                }
+
+                var examDiffTriggeredWithLetter = false
+
+                for ((evalName, newScore) in fresh.evaluations) {
+                    val oldScore = old.evaluations[evalName]
+                    val isFinalOrBut = evalName.contains("final", ignoreCase = true) ||
+                        evalName.contains("bütünleme", ignoreCase = true) ||
+                        evalName.contains("yarıyıl sonu", ignoreCase = true)
+
+                    if (oldScore == null && newScore.isNotBlank()) {
+                        if (isFinalOrBut) examDiffTriggeredWithLetter = true
+                        differences.add(
+                            GradeDifference(
+                                courseCode = fresh.courseCode,
+                                courseName = fresh.courseName,
+                                evaluationType = evalName,
+                                oldValue = null,
+                                newValue = newScore,
+                                letterGrade = if (isFinalOrBut) fresh.letterGrade else null,
+                                status = if (isFinalOrBut) fresh.status else null
+                            )
+                        )
+                    } else if (oldScore != null && oldScore != newScore) {
+                        if (isFinalOrBut) examDiffTriggeredWithLetter = true
+                        differences.add(
+                            GradeDifference(
+                                courseCode = fresh.courseCode,
+                                courseName = fresh.courseName,
+                                evaluationType = "$evalName (Güncellendi)",
+                                oldValue = oldScore,
+                                newValue = newScore,
+                                letterGrade = if (isFinalOrBut) fresh.letterGrade else null,
+                                status = if (isFinalOrBut) fresh.status else null
+                            )
+                        )
+                    }
+                }
+
+                if (!examDiffTriggeredWithLetter) {
+                    if (old.letterGrade == null && fresh.letterGrade != null) {
+                        differences.add(
+                            GradeDifference(
+                                courseCode = fresh.courseCode,
+                                courseName = fresh.courseName,
+                                evaluationType = "Harf Notu",
+                                oldValue = null,
+                                newValue = fresh.letterGrade,
+                                letterGrade = fresh.letterGrade,
+                                status = fresh.status
+                            )
+                        )
+                    } else if (old.letterGrade != null && fresh.letterGrade != null && old.letterGrade != fresh.letterGrade) {
+                        differences.add(
+                            GradeDifference(
+                                courseCode = fresh.courseCode,
+                                courseName = fresh.courseName,
+                                evaluationType = "Harf Notu (Güncellendi)",
+                                oldValue = old.letterGrade,
+                                newValue = fresh.letterGrade,
+                                letterGrade = fresh.letterGrade,
+                                status = fresh.status
+                            )
+                        )
+                    }
+                }
+            }
+
+            return differences
+        }
+
         private const val PREFS_NAME = "deu_debis_grade_state"
         const val KEY_IS_FIRST_GRADE_BOOT = "key_is_first_grade_boot"
         const val KEY_GRADE_SNAPSHOT = "key_grade_snapshot"
@@ -127,98 +233,7 @@ class DebisGradeStateManager(context: Context) {
             return emptyList()
         }
 
-        val oldGradesMap = oldGrades.associateBy { it.courseCode }
-        val differences = mutableListOf<GradeDifference>()
-
-        for (fresh in freshGrades) {
-            val old = oldGradesMap[fresh.courseCode]
-
-            if (old == null) {
-                // New course appeared in the active term with announced evaluations
-                for ((evalName, score) in fresh.evaluations) {
-                    if (score.isNotBlank()) {
-                        differences.add(
-                            GradeDifference(
-                                courseCode = fresh.courseCode,
-                                courseName = fresh.courseName,
-                                evaluationType = evalName,
-                                oldValue = null,
-                                newValue = score,
-                                letterGrade = fresh.letterGrade,
-                                status = fresh.status
-                            )
-                        )
-                    }
-                }
-                continue
-            }
-
-            var examDiffTriggeredWithLetter = false
-
-            for ((evalName, newScore) in fresh.evaluations) {
-                val oldScore = old.evaluations[evalName]
-                val isFinalOrBut = evalName.contains("final", ignoreCase = true) ||
-                    evalName.contains("bütünleme", ignoreCase = true) ||
-                    evalName.contains("yarıyıl sonu", ignoreCase = true)
-
-                if (oldScore == null && newScore.isNotBlank()) {
-                    if (isFinalOrBut) examDiffTriggeredWithLetter = true
-                    differences.add(
-                        GradeDifference(
-                            courseCode = fresh.courseCode,
-                            courseName = fresh.courseName,
-                            evaluationType = evalName,
-                            oldValue = null,
-                            newValue = newScore,
-                            letterGrade = if (isFinalOrBut) fresh.letterGrade else null,
-                            status = if (isFinalOrBut) fresh.status else null
-                        )
-                    )
-                } else if (oldScore != null && oldScore != newScore) {
-                    if (isFinalOrBut) examDiffTriggeredWithLetter = true
-                    differences.add(
-                        GradeDifference(
-                            courseCode = fresh.courseCode,
-                            courseName = fresh.courseName,
-                            evaluationType = "$evalName (Güncellendi)",
-                            oldValue = oldScore,
-                            newValue = newScore,
-                            letterGrade = if (isFinalOrBut) fresh.letterGrade else null,
-                            status = if (isFinalOrBut) fresh.status else null
-                        )
-                    )
-                }
-            }
-
-            // Check Letter Grade announcement or update (only if not already bundled in Final/Büt alert)
-            if (!examDiffTriggeredWithLetter) {
-                if (old.letterGrade == null && fresh.letterGrade != null) {
-                    differences.add(
-                        GradeDifference(
-                            courseCode = fresh.courseCode,
-                            courseName = fresh.courseName,
-                            evaluationType = "Harf Notu",
-                            oldValue = null,
-                            newValue = fresh.letterGrade,
-                            letterGrade = fresh.letterGrade,
-                            status = fresh.status
-                        )
-                    )
-                } else if (old.letterGrade != null && fresh.letterGrade != null && old.letterGrade != fresh.letterGrade) {
-                    differences.add(
-                        GradeDifference(
-                            courseCode = fresh.courseCode,
-                            courseName = fresh.courseName,
-                            evaluationType = "Harf Notu (Güncellendi)",
-                            oldValue = old.letterGrade,
-                            newValue = fresh.letterGrade,
-                            letterGrade = fresh.letterGrade,
-                            status = fresh.status
-                        )
-                    )
-                }
-            }
-        }
+        val differences = computeDifferences(oldGrades, freshGrades)
 
         // Always update snapshot with freshest data
         saveGradeSnapshot(username, freshGrades)

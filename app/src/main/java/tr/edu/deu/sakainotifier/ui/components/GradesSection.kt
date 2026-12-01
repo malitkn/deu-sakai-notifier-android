@@ -41,7 +41,8 @@ fun GradesSummarySection(
     selectedGradeAccountFilter: String?,
     onSelectAccountFilter: (String?) -> Unit,
     isSyncingDebisGrades: Boolean,
-    onRefreshGrades: () -> Unit
+    onRefreshGrades: () -> Unit,
+    onTestGradeNotification: () -> Unit = {}
 ) {
     val activeGradeAccountFilter = selectedGradeAccountFilter?.takeIf { filterUser ->
         registeredAccounts.any { it.username.equals(filterUser, ignoreCase = true) }
@@ -76,16 +77,31 @@ fun GradesSummarySection(
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                TextButton(
-                    onClick = onRefreshGrades,
-                    enabled = !isSyncingDebisGrades,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (isSyncingDebisGrades) "Yenileniyor..." else "🔄 Yenile",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    TextButton(
+                        onClick = onTestGradeNotification,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "🧪 Test",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    TextButton(
+                        onClick = onRefreshGrades,
+                        enabled = !isSyncingDebisGrades,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (isSyncingDebisGrades) "Yenileniyor..." else "🔄 Yenile",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 

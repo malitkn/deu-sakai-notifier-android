@@ -1,14 +1,19 @@
 package tr.edu.deu.sakainotifier.notification
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import tr.edu.deu.sakainotifier.MainActivity
 import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 
@@ -26,6 +31,20 @@ object NotificationHelper {
     const val CHANNEL_ID_GRADES = "deu_debis_grades"
     private const val CHANNEL_NAME_GRADES = "DEU OBS / DEBİS Sınav Notları"
     private const val CHANNEL_DESC_GRADES = "OBS/DEBİS üzerinde açıklanan yeni vize, quiz, final, bütünleme ve harf notu bildirimleri"
+
+    @SuppressLint("MissingPermission")
+    private fun safeNotify(context: Context, id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(context).notify(id, notification)
+        } catch (e: SecurityException) {
+            e.printStackTrace()
+        }
+    }
 
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -154,13 +173,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        try {
-            val notificationManager = NotificationManagerCompat.from(context)
-            notificationManager.notify(uniqueId, builder.build())
-        } catch (e: SecurityException) {
-            // Android 13 POST_NOTIFICATIONS permission not granted yet
-            e.printStackTrace()
-        }
+        safeNotify(context, uniqueId, builder.build())
     }
 
     /**
@@ -235,13 +248,8 @@ object NotificationHelper {
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
 
-            try {
-                val notificationManager = NotificationManagerCompat.from(context)
-                val summaryId = "mail_batch_summary_$accountPrefix".hashCode()
-                notificationManager.notify(summaryId, summaryBuilder.build())
-            } catch (e: SecurityException) {
-                e.printStackTrace()
-            }
+            val summaryId = "mail_batch_summary_$accountPrefix".hashCode()
+            safeNotify(context, summaryId, summaryBuilder.build())
         }
     }
 
@@ -289,13 +297,8 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        try {
-            val notificationManager = NotificationManagerCompat.from(context)
-            val notificationId = "grade_${diff.courseCode}_${diff.evaluationType}_$accountPrefix".hashCode()
-            notificationManager.notify(notificationId, builder.build())
-        } catch (e: SecurityException) {
-            e.printStackTrace()
-        }
+        val notificationId = "grade_${diff.courseCode}_${diff.evaluationType}_$accountPrefix".hashCode()
+        safeNotify(context, notificationId, builder.build())
     }
 
     /**
@@ -339,10 +342,6 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        try {
-            NotificationManagerCompat.from(context).notify(notifId, builder.build())
-        } catch (e: SecurityException) {
-            e.printStackTrace()
-        }
+        safeNotify(context, notifId, builder.build())
     }
 }

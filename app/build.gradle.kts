@@ -79,6 +79,10 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    lint {
+        disable += setOf("UseExactAlarm", "ScheduleExactAlarm")
+    }
 }
 
 dependencies {

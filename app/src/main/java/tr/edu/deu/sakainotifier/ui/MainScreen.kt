@@ -696,6 +696,28 @@ fun MainScreen(
                                     coroutineScope.launch {
                                         syncObsGradesForAccounts(registeredAccounts, showToast = true)
                                     }
+                                },
+                                onTestGradeNotification = {
+                                    val targetUser = selectedGradeAccountFilter
+                                        ?: registeredAccounts.firstOrNull()?.username
+                                    NotificationHelper.showGradeNotification(
+                                        context,
+                                        tr.edu.deu.sakainotifier.data.model.GradeDifference(
+                                            courseCode = "TEST101",
+                                            courseName = "Örnek Test Dersi",
+                                            evaluationType = "1. Vize",
+                                            oldValue = null,
+                                            newValue = "85",
+                                            letterGrade = "BA",
+                                            status = "B"
+                                        ),
+                                        targetUser
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Örnek sınav notu bildirimi gönderildi.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             )
                         }
