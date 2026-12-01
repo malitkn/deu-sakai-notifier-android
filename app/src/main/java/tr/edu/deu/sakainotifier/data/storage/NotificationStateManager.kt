@@ -133,7 +133,8 @@ class NotificationStateManager(context: Context) {
 
     /**
      * Filters incoming notifications to only return items that have never been seen.
-     * On first boot of an account, alerts up to 5 active items and marks all as seen.
+     * On first boot of an account (Silent Bootstrap), marks all existing items as seen,
+     * caches them in recent history, and returns emptyList() to prevent push notification spam.
      */
     fun filterNewNotifications(notifications: List<SakaiNotification>): List<SakaiNotification> {
         if (isFirstBoot) {
@@ -152,9 +153,14 @@ class NotificationStateManager(context: Context) {
                 .putBoolean(getAccountKey(KEY_IS_FIRST_BOOT), false)
                 .apply()
 
-            // Initial installation / account switch: notify user about active announcements (up to 5)
-            // markProcessed will handle saving with strict deduplication
-            return notifications.take(5)
+            // Non-destructively populate recent notifications cache without firing push alerts
+            val currentRecent = getRecentNotifications()
+            val combined = (notifications.take(20) + currentRecent).distinctBy {
+                if (it.sakaiId.isNotBlank()) it.sakaiId else it.contentHash
+            }
+            saveRecentNotifications(combined.take(30))
+
+            return emptyList()
         }
 
         val seenIds = getSeenIds()

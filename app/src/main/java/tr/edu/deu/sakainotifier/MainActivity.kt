@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
 import tr.edu.deu.sakainotifier.notification.NotificationHelper
@@ -38,7 +39,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Restore hardware alarm and work scheduler if monitoring was previously active
-        if ((securePrefs.isMonitoringActive || securePrefs.isMailMonitoringActive) && securePrefs.hasCredentials()) {
+        if ((securePrefs.isMonitoringActive || securePrefs.isMailMonitoringActive || DebisGradeStateManager(this).isGradeMonitoringActive()) && securePrefs.hasCredentials()) {
             tr.edu.deu.sakainotifier.worker.AlarmScheduler.scheduleNext(this, securePrefs.pollIntervalMinutes)
             WorkScheduler.schedule(this, securePrefs.pollIntervalMinutes)
         }
