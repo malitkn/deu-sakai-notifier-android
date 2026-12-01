@@ -7,6 +7,9 @@ Dokuz Eylül Üniversitesi Sakai LMS sisteminde bildirimlerin çalışmaması/ge
 ## 🌟 Öne Çıkan Özellikler
 
 * 🔔 **Çalışmayan Bildirimlere Çözüm:** Sakai'ye her gün manuel olarak girip duyuru kontrol etme derdini bitirir; yeni bir duyuru yayınlandığında telefonunuzun bildirim çubuğunda anında görünür.
+* 📄 **Zengin Duyuru Detayı & Ek İndirme:** Duyuru kartlarına dokunarak gönderen bilgisi, tam duyuru metni ve dosya eklerini uygulama içi alt sayfada (`ModalBottomSheet`) görüntüleyip tek dokunuşla indirebilirsiniz.
+* 📊 **DEBİS / OBS Sınav Notu Takibi:** Vize, quiz, ödev, final, bütünleme ve harf notlarını otomatik olarak takip eder.
+* 📱 **Ana Ekran Widget'ı & Karanlık Tema:** Ana ekranınıza ekleyebileceğiniz **DEU Sakai Özet** widget'ı ile son duyuru ve kontrol durumunu anlık görebilir, Material 3 Dark Mode ile göz yormayan arayüzü kullanabilirsiniz.
 * ✉️ **Öğrenci E-postası Takibi (İsteğe Bağlı):** Dokuz Eylül Webmail (`ogrmail.deu.edu.tr`) sistemiyle entegre çalışır. Hesabınıza öğrenci e-posta adresinizi ekleyerek yeni gelen öğrenci maillerini de anlık bildirim olarak alabilirsiniz.
 * 👥 **Çoklu Hesap Desteği (ÇAP & Yan Dal):** Çift anadal (ÇAP) veya yan dal yapan öğrenciler için birden fazla hesabı aynı anda takip eder. Bildirimler ilgili öğrenci numarasıyla etiketlenir (`2021123456: [Ders] Başlık` veya `✉️ 2021123456: [Gönderen] Konu`).
 * ✏️ **Kolay Hesap Düzenleme:** Önceden eklediğiniz hesapların bilgilerini veya e-posta adresini dilediğiniz zaman düzenleyip güncelleyebilirsiniz.

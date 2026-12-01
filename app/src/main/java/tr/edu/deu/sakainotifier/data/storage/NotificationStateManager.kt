@@ -6,10 +6,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 
-class NotificationStateManager(context: Context) {
-
-    private val prefs: SharedPreferences =
+class NotificationStateManager internal constructor(
+    private val prefs: SharedPreferences
+) {
+    constructor(context: Context) : this(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    )
 
     companion object {
         private const val PREFS_NAME = "deu_sakai_notification_state"

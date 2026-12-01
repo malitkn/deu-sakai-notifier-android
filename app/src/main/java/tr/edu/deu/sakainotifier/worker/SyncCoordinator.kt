@@ -12,6 +12,7 @@ import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
 import tr.edu.deu.sakainotifier.notification.NotificationHelper
+import tr.edu.deu.sakainotifier.widget.DeuSummaryWidgetProvider
 import java.io.IOException
 
 /**
@@ -238,6 +239,10 @@ object SyncCoordinator {
         val completedAt = System.currentTimeMillis()
         securePrefs.lastCheckTimestamp = completedAt
         setLastBackgroundSyncEpochMs(appContext, completedAt)
+        try {
+            DeuSummaryWidgetProvider.updateAllWidgets(appContext)
+        } catch (_: Exception) {
+        }
 
         SyncOutcome(
             executed = true,

@@ -58,6 +58,19 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- Home Screen AppWidget Provider -->
+        <receiver
+            android:name=".widget.DeuSummaryWidgetProvider"
+            android:exported="true"
+            android:label="DEU Sakai Özet">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/deu_summary_widget_info" />
+        </receiver>
+
     </application>
 
 </manifest>

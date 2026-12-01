@@ -460,7 +460,7 @@ class DeuWebmailClient(
         }
     }
 
-    private fun parseSearchResponse(
+    internal fun parseSearchResponse(
         rawJson: String,
         email: String,
         studentUsername: String
@@ -534,7 +534,7 @@ class DeuWebmailClient(
         return resultList
     }
 
-    private fun parseSender(fromtoHtml: String): String {
+    internal fun parseSender(fromtoHtml: String): String {
         if (fromtoHtml.isBlank()) return "Bilinmeyen Gönderen"
 
         // 1. Try class="rcmContactAddress">Name</span>

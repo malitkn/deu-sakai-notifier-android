@@ -176,4 +176,11 @@ deu-sakai-notifier-android/
 - [x] 11.3: `NotificationStateManager.kt` içine bildirim deserialization aşamasında otomatik tarih normalizasyonu ve mutlak kronolojik sıralama düzeltmesi eklendi
 - [x] 11.4: `SakaiNotificationDateTest.kt` ile tarih ayrıştırma, bağıl zaman ve sıralama senaryoları birim testleri ile doğrulandı
 
+### Task 12: Background Sync Coordinator, Encrypted Session Persistence, Sakai Enrichment & Home Widget (v1.4.4)
+- [x] 12.1: `SyncCoordinator` (`Mutex` + 15 dk debounce), `AlarmReceiver` expedited `OneTimeWorkRequest` devri ve `NotificationStateManager.filterNewNotifications()` tam sessiz bootstrap düzeltmesi
+- [x] 12.2: `SecurePreferencesManager` plaintext fallback'in kaldırılması (bozuk anahtarlıkta sıfırlama), `backup_rules.xml` / `data_extraction_rules.xml` ile yedekleme dışlaması ve şifreli oturum çerezi (`SAKAI2SESSIONID`, `SAKAI_AFFINITY`, `PHPSESSID`) kalıcılığı + arka plan kimlik doğrulama hatası bildirimi
+- [x] 12.3: `SakaiNotification` / `SakaiParser` zenginleştirme (`fromDisplayName`, `event`, `tool`, `ref`, `attachments`), `SakaiApiClient` detay çekme + `DownloadManager` ek indirme ve `NotificationDetailSheet` (`ModalBottomSheet`)
+- [x] 12.4: `DESIGN_SYSTEM.md`, `ui/components/` modülerizasyonu, tam Dark Mode `MaterialTheme.colorScheme` uyumu, `DeuSummaryWidgetProvider` ana ekran widget'ı, JUnit testleri (`NotificationStateManagerTest`, `SakaiParserEnrichmentTest`, `WebmailParserTest`) ve CI `testDebugUnitTest lintDebug` adımı
+
+
 

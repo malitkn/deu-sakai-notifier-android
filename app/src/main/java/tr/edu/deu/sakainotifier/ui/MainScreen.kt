@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,7 +44,14 @@ import tr.edu.deu.sakainotifier.data.model.CourseGrade
 import tr.edu.deu.sakainotifier.data.model.SakaiAccount
 import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
+import tr.edu.deu.sakainotifier.ui.components.BatteryOptimizationGuideCard
+import tr.edu.deu.sakainotifier.ui.components.GradesSummarySection
+import tr.edu.deu.sakainotifier.ui.components.HibernationGuideCard
+import tr.edu.deu.sakainotifier.ui.components.LiveStatusHeader
 import tr.edu.deu.sakainotifier.ui.components.NotificationDetailSheet
+import tr.edu.deu.sakainotifier.ui.components.NotificationItemCard
+import tr.edu.deu.sakainotifier.ui.components.accountBadgeThemeFor
+import tr.edu.deu.sakainotifier.ui.components.canAccountLoginToObs
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
 import tr.edu.deu.sakainotifier.data.updater.AppUpdateInfo
@@ -376,9 +384,9 @@ fun MainScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
-                            containerColor = Color(0xFFE8F5E9)
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
                         ),
-                        border = BorderStroke(1.2.dp, DeuSuccess.copy(alpha = 0.7f))
+                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
                     ) {
                         Row(
                             modifier = Modifier
@@ -396,14 +404,14 @@ fun MainScreen(
                                     Text(
                                         text = "Yeni Sürüm Mevcut (${update.latestVersion})",
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF1B5E20),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         fontSize = 14.sp
                                     )
                                 }
                                 Text(
                                     text = "Yeni özellikler ve iyileştirmeler için güncelleyin.",
                                     fontSize = 12.sp,
-                                    color = Color.DarkGray
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                 )
                             }
                             Row(
@@ -415,7 +423,6 @@ fun MainScreen(
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
                                         context.startActivity(intent)
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = DeuSuccess),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
                                     Text("İndir 📥", fontSize = 12.sp)
@@ -424,7 +431,7 @@ fun MainScreen(
                                     onClick = { updateBannerDismissed = true },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Text("✕", fontSize = 12.sp, color = Color.Gray)
+                                    Text("✕", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
                                 }
                             }
                         }
@@ -436,6 +443,7 @@ fun MainScreen(
             item {
                 val isAnyActive = isMonitoringActive || isMailMonitoringActive || isGradeMonitoringActive
                 val isQuietHoursNow = isAnyActive && isNightQuietHoursEnabled && securePrefs.isInQuietHours()
+                val successColor = if (isSystemInDarkTheme()) DeuSuccessDark else DeuSuccess
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -444,8 +452,8 @@ fun MainScreen(
                     border = BorderStroke(
                         width = 1.dp,
                         color = when {
-                            isQuietHoursNow -> Color(0xFF7E57C2).copy(alpha = 0.5f)
-                            isAnyActive -> DeuSuccess.copy(alpha = 0.5f)
+                            isQuietHoursNow -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                            isAnyActive -> successColor.copy(alpha = 0.5f)
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
                     )
@@ -456,148 +464,12 @@ fun MainScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        isQuietHoursNow -> "Arka Plan Takibi Aktif (Gece Uykusunda)"
-                                        isAnyActive -> "Arka Plan Takibi Aktif"
-                                        else -> "Arka Plan Takibi Durduruldu"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = when {
-                                        isQuietHoursNow -> "🌙 00:00 - 05:00 saatleri arasında pil ve veri tasarrufu için kontroller duraklatıldı."
-                                        isAnyActive -> "Kayıtlı hesaplar her $selectedInterval dakikada bir taranıyor."
-                                        else -> "Bildirimleri almak için aşağıdaki servisleri başlatın."
-                                    },
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = when {
-                                    isQuietHoursNow -> Color(0xFFEDE7F6)
-                                    isAnyActive -> DeuSuccess.copy(alpha = 0.15f)
-                                    else -> MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        isQuietHoursNow -> Color(0xFF673AB7).copy(alpha = 0.4f)
-                                        isAnyActive -> DeuSuccess.copy(alpha = 0.4f)
-                                        else -> MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                )
-                            ) {
-                                Text(
-                                    text = when {
-                                        isQuietHoursNow -> "🌙 GECE MODU"
-                                        isAnyActive -> "● ÇALIŞIYOR"
-                                        else -> "○ DURDURULDU"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    color = when {
-                                        isQuietHoursNow -> Color(0xFF673AB7)
-                                        isAnyActive -> DeuSuccess
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        // Live Polling Health & Timestamps Row
-                        val lastCheckDisplay = if (lastCheckTime > 0L) {
-                            val diffMinutes = ((System.currentTimeMillis() - lastCheckTime) / (60 * 1000)).coerceAtLeast(0)
-                            val timeFormatted = java.text.SimpleDateFormat("HH:mm", java.util.Locale("tr", "TR")).format(java.util.Date(lastCheckTime))
-                            if (diffMinutes == 0L) "Az önce ($timeFormatted)" else "$diffMinutes dk önce ($timeFormatted)"
-                        } else {
-                            "Henüz kontrol edilmedi"
-                        }
-
-                        val nextCheckDisplay = when {
-                            !isAnyActive -> "—"
-                            isQuietHoursNow -> "05:00 (Gece Sessizliği)"
-                            lastCheckTime > 0L -> {
-                                val nextEstimatedMillis = lastCheckTime + selectedInterval * 60 * 1000L
-                                if (nextEstimatedMillis > System.currentTimeMillis()) {
-                                    "~" + java.text.SimpleDateFormat("HH:mm", java.util.Locale("tr", "TR")).format(java.util.Date(nextEstimatedMillis))
-                                } else {
-                                    "Kısa süre içinde"
-                                }
-                            }
-                            else -> "~$selectedInterval dk sonra"
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("🕒", fontSize = 13.sp)
-                                    Column {
-                                        Text(
-                                            text = "Son Kontrol",
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                        )
-                                        Text(
-                                            text = lastCheckDisplay,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("⏳", fontSize = 13.sp)
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "Sonraki Tahmini",
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                        )
-                                        Text(
-                                            text = nextCheckDisplay,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = when {
-                                                isQuietHoursNow -> Color(0xFF673AB7)
-                                                isAnyActive -> DeuSuccess
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        LiveStatusHeader(
+                            isAnyActive = isAnyActive,
+                            isQuietHoursNow = isQuietHoursNow,
+                            selectedInterval = selectedInterval,
+                            lastCheckTime = lastCheckTime
+                        )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -706,12 +578,12 @@ fun MainScreen(
                                     )
                                     if (isSyncingDebisGrades) {
                                         Surface(
-                                            color = Color(0xFFFFF3E0),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
                                                 text = "Senkronize ediliyor...",
-                                                color = Color(0xFFE65100),
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -719,12 +591,12 @@ fun MainScreen(
                                         }
                                     } else if (isGradeMonitoringActive) {
                                         Surface(
-                                            color = Color(0xFFE8F5E9),
+                                            color = successColor.copy(alpha = 0.15f),
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
                                                 text = "Aktif",
-                                                color = Color(0xFF2E7D32),
+                                                color = successColor,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -732,12 +604,12 @@ fun MainScreen(
                                         }
                                     } else if (totalSavedDebisGrades > 0) {
                                         Surface(
-                                            color = Color(0xFFE3F2FD),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
                                                 text = "Hafızada ($totalSavedDebisGrades Ders)",
-                                                color = Color(0xFF1565C0),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -813,180 +685,19 @@ fun MainScreen(
 
                         // Collapsible Saved DEBİS / OBS Grades Table (Per-Account)
                         if (showGradesSummary && (totalSavedDebisGrades > 0 || isGradeMonitoringActive)) {
-                            val activeGradeAccountFilter = selectedGradeAccountFilter?.takeIf { filter ->
-                                registeredAccounts.any { it.username.equals(filter, ignoreCase = true) }
-                            }
-                            val accountsToDisplay = if (activeGradeAccountFilter == null) {
-                                registeredAccounts
-                            } else {
-                                registeredAccounts.filter { it.username.equals(activeGradeAccountFilter, ignoreCase = true) }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "📋 Kayıtlı DEBİS / OBS Ders Notları",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                coroutineScope.launch {
-                                                    syncObsGradesForAccounts(registeredAccounts, showToast = true)
-                                                }
-                                            },
-                                            enabled = !isSyncingDebisGrades,
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = if (isSyncingDebisGrades) "Yenileniyor..." else "🔄 Yenile",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-
-                                    if (registeredAccounts.size > 1) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = activeGradeAccountFilter == null,
-                                                onClick = { selectedGradeAccountFilter = null },
-                                                label = { Text("Tümü ($totalSavedDebisGrades)", fontSize = 11.sp) }
-                                            )
-                                            registeredAccounts.forEach { acc ->
-                                                val accCount = savedDebisGradesByAccount[acc.username]?.size ?: 0
-                                                val isAccSelected = activeGradeAccountFilter?.equals(acc.username, ignoreCase = true) == true
-                                                FilterChip(
-                                                    selected = isAccSelected,
-                                                    onClick = {
-                                                        selectedGradeAccountFilter = if (isAccSelected) null else acc.username
-                                                    },
-                                                    label = { Text("🎓 ${acc.shortUsername} ($accCount)", fontSize = 11.sp) }
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    accountsToDisplay.forEachIndexed { displayIdx, acc ->
-                                        val accountIndex = registeredAccounts.indexOfFirst {
-                                            it.username.equals(acc.username, ignoreCase = true)
-                                        }.let { if (it >= 0) it else 0 }
-                                        val accTheme = accountBadgeThemeFor(accountIndex)
-                                        val accGrades = savedDebisGradesByAccount[acc.username].orEmpty()
-                                        val emailPrefix = acc.emailAddress
-                                            ?.substringBefore("@")
-                                            ?.trim()
-                                            ?.takeIf { it.isNotBlank() && !it.equals(acc.shortUsername, ignoreCase = true) }
-                                        val accountLabel = buildString {
-                                            append("🎓 Öğrenci: ${acc.shortUsername}")
-                                            if (emailPrefix != null) append(" ($emailPrefix)")
-                                            append(" • ${accGrades.size} Ders")
-                                        }
-
-                                        if (displayIdx > 0) {
-                                            HorizontalDivider(
-                                                color = MaterialTheme.colorScheme.outlineVariant,
-                                                modifier = Modifier.padding(vertical = 4.dp)
-                                            )
-                                        }
-
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Surface(
-                                                color = accTheme.badgeBg,
-                                                shape = RoundedCornerShape(6.dp),
-                                                border = BorderStroke(1.dp, accTheme.cardBorder.copy(alpha = 0.7f))
-                                            ) {
-                                                Text(
-                                                    text = accountLabel,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = accTheme.badgeText,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-
-                                            when {
-                                                !canAccountLoginToObs(acc) -> {
-                                                    Text(
-                                                        text = "⚠️ OBS girişi için bu hesabın '✏️ Düzenle' bölümünden öğrenci e-postasını (ad.soyad@ogr.deu.edu.tr) ekleyin.",
-                                                        fontSize = 11.sp,
-                                                        color = Color(0xFFE65100)
-                                                    )
-                                                }
-                                                accGrades.isEmpty() -> {
-                                                    Text(
-                                                        text = "Henüz ders notu çekilmedi. '🔄 Yenile' butonuna dokunun.",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                else -> {
-                                                    accGrades.forEach { grade ->
-                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .padding(vertical = 2.dp),
-                                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Column(modifier = Modifier.weight(1f)) {
-                                                                Text(
-                                                                    text = grade.courseName,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    fontSize = 12.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurface
-                                                                )
-                                                                Text(
-                                                                    text = grade.formatEvaluationsSummary(),
-                                                                    fontSize = 11.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                                )
-                                                            }
-                                                            if (!grade.letterGrade.isNullOrBlank()) {
-                                                                Surface(
-                                                                    color = if (grade.status == "K") Color(0xFFFFEBEE) else Color(0xFFE8F5E9),
-                                                                    shape = RoundedCornerShape(6.dp)
-                                                                ) {
-                                                                    Text(
-                                                                        text = grade.letterGrade,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        fontSize = 11.sp,
-                                                                        color = if (grade.status == "K") Color(0xFFC62828) else Color(0xFF2E7D32),
-                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                            GradesSummarySection(
+                                registeredAccounts = registeredAccounts,
+                                savedDebisGradesByAccount = savedDebisGradesByAccount,
+                                totalSavedDebisGrades = totalSavedDebisGrades,
+                                selectedGradeAccountFilter = selectedGradeAccountFilter,
+                                onSelectAccountFilter = { selectedGradeAccountFilter = it },
+                                isSyncingDebisGrades = isSyncingDebisGrades,
+                                onRefreshGrades = {
+                                    coroutineScope.launch {
+                                        syncObsGradesForAccounts(registeredAccounts, showToast = true)
                                     }
                                 }
-                            }
+                            )
                         }
 
                         // Night Quiet Hours Toggle (00:00 - 05:00)
@@ -1033,174 +744,18 @@ fun MainScreen(
             // Battery Optimization Warning Card (For Xiaomi, Samsung, HyperOS background reliability)
             if (!isBatteryOptimizationIgnored && !isBatteryGuideDismissed) {
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color(0xFFFFF8E1)
-                        ),
-                        border = BorderStroke(1.dp, Color(0xFFFFB300).copy(alpha = 0.7f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("🔋", fontSize = 16.sp)
-                                    Text(
-                                        text = "Kesintisiz Arka Plan Uyarısı",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = Color(0xFFB78103)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { isBatteryGuideDismissed = true },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Text("✕", fontSize = 12.sp, color = Color.Gray)
-                                }
-                            }
-                            Text(
-                                text = "Xiaomi, Samsung vb. cihazlarda ekran kapalıyken bildirimlerin durmaması için:\n• Pil Tasarrufu: 'Kısıtlama Yok' yapın.\n• Xiaomi / HyperOS: 'Otomatik Başlatma' iznini açın.\n• Son uygulamalar ekranında DEU Sakai'yi kilit 🔒 simgesiyle sabitleyin.",
-                                fontSize = 12.sp,
-                                color = Color.DarkGray,
-                                lineHeight = 16.sp
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (Build.MANUFACTURER.contains("xiaomi", ignoreCase = true) ||
-                                    Build.MANUFACTURER.contains("redmi", ignoreCase = true) ||
-                                    Build.BRAND.contains("xiaomi", ignoreCase = true) ||
-                                    Build.BRAND.contains("poco", ignoreCase = true)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            try {
-                                                val intent = Intent().apply {
-                                                    component = android.content.ComponentName(
-                                                        "com.miui.securitycenter",
-                                                        "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                                                    )
-                                                }
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                try {
-                                                    val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                        data = Uri.parse("package:${context.packageName}")
-                                                    }
-                                                    context.startActivity(fallbackIntent)
-                                                } catch (_: Exception) {
-                                                }
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Otomatik Başlatma 🚀", fontSize = 11.sp)
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        try {
-                                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                                data = Uri.parse("package:${context.packageName}")
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {
-                                            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                            context.startActivity(fallbackIntent)
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Pil Ayarı ⚙️", fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
+                    BatteryOptimizationGuideCard(
+                        onDismiss = { isBatteryGuideDismissed = true }
+                    )
                 }
             }
 
             // App Hibernation / Unused App Restrictions Warning Card (Android 11+)
             if (!isHibernationWhitelisted && !isHibernationGuideDismissed) {
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color(0xFFEFF6FF)
-                        ),
-                        border = BorderStroke(1.dp, Color(0xFF3B82F6).copy(alpha = 0.7f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("⏳", fontSize = 16.sp)
-                                    Text(
-                                        text = "Uygulama Etkinliği Duraklatma Uyarısı",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = Color(0xFF1D4ED8)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { isHibernationGuideDismissed = true },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Text("✕", fontSize = 12.sp, color = Color.Gray)
-                                }
-                            }
-                            Text(
-                                text = "Android sistemi, uzun süre açılmayan uygulamaların bildirim izinlerini ve arka plan kontrollerini otomatik durdurur. Bildirimlerin kesilmemesi için uygulama ayarlarındaki 'Kullanılmıyorsa etkinliği duraklat' (veya 'İzinleri kaldır') seçeneğini kapatmanız önerilir.",
-                                fontSize = 12.sp,
-                                color = Color.DarkGray,
-                                lineHeight = 16.sp
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        try {
-                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                data = Uri.fromParts("package", context.packageName, null)
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, "Ayarlar açılamadı: ${e.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Uygulama Ayarlarını Aç ⚙️", fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
+                    HibernationGuideCard(
+                        onDismiss = { isHibernationGuideDismissed = true }
+                    )
                 }
             }
 
@@ -1573,7 +1128,7 @@ fun MainScreen(
                         accountFeedbackText?.let { text ->
                             val feedbackColor = when {
                                 accountFeedbackSuccess -> DeuSuccess
-                                isFeedbackWarning -> Color(0xFFE65100)
+                                isFeedbackWarning -> MaterialTheme.colorScheme.secondary
                                 else -> MaterialTheme.colorScheme.error
                             }
                             Text(
@@ -2226,239 +1781,5 @@ fun MainScreen(
             securePrefs = securePrefs,
             onDismiss = { selectedNotificationForSheet = null }
         )
-    }
-}
-
-private fun canAccountLoginToObs(acc: SakaiAccount): Boolean {
-    return !acc.emailAddress.isNullOrBlank() || acc.shortUsername.any { !it.isDigit() }
-}
-
-private data class AccountBadgeTheme(
-    val badgeBg: Color,
-    val badgeText: Color,
-    val cardBorder: Color
-)
-
-private val ACCOUNT_BADGE_THEMES = listOf(
-    // Account 1: Blue / Navy theme
-    AccountBadgeTheme(
-        badgeBg = Color(0xFFDBEAFE),
-        badgeText = Color(0xFF1E40AF),
-        cardBorder = Color(0xFF3B82F6)
-    ),
-    // Account 2: Purple / Violet theme
-    AccountBadgeTheme(
-        badgeBg = Color(0xFFF3E8FF),
-        badgeText = Color(0xFF6B21A8),
-        cardBorder = Color(0xFFA855F7)
-    ),
-    // Account 3: Teal / Emerald theme
-    AccountBadgeTheme(
-        badgeBg = Color(0xFFD1FAE5),
-        badgeText = Color(0xFF065F46),
-        cardBorder = Color(0xFF10B981)
-    ),
-    // Account 4: Amber / Warm theme
-    AccountBadgeTheme(
-        badgeBg = Color(0xFFFEF3C7),
-        badgeText = Color(0xFF92400E),
-        cardBorder = Color(0xFFF59E0B)
-    )
-)
-
-private fun accountBadgeThemeFor(accountIndex: Int): AccountBadgeTheme {
-    val safeIndex = if (accountIndex >= 0) accountIndex else 0
-    return ACCOUNT_BADGE_THEMES[safeIndex % ACCOUNT_BADGE_THEMES.size]
-}
-
-@Composable
-fun NotificationItemCard(
-    notif: SakaiNotification,
-    registeredAccounts: List<SakaiAccount>,
-    onShowDetail: () -> Unit = {},
-    onOpenUrl: (String) -> Unit
-) {
-    val rawUsername = notif.accountUsername.orEmpty()
-    val shortUser = if (rawUsername.isNotBlank()) {
-        rawUsername.substringBefore("@").trim()
-    } else {
-        registeredAccounts.firstOrNull()?.shortUsername ?: "Öğrenci"
-    }
-
-    val accountIndex = registeredAccounts.indexOfFirst {
-        it.shortUsername.equals(shortUser, ignoreCase = true) ||
-        it.username.equals(rawUsername, ignoreCase = true)
-    }.let { if (it >= 0) it else 0 }
-
-    val currentTheme = accountBadgeThemeFor(accountIndex)
-    var isExpanded by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onShowDetail() },
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        ),
-        border = BorderStroke(1.2.dp, currentTheme.cardBorder.copy(alpha = 0.45f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Header Row: Prominent Account Badge, Mail Badge & Date
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        color = currentTheme.badgeBg,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, currentTheme.cardBorder.copy(alpha = 0.7f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text("🎓", fontSize = 12.sp)
-                            Text(
-                                text = "Öğrenci: $shortUser",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = currentTheme.badgeText
-                            )
-                        }
-                    }
-
-                    if (notif.isEmail) {
-                        Surface(
-                            color = Color(0xFFFEF3C7),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text("✉️", fontSize = 11.sp)
-                                Text(
-                                    text = "Öğrenci Maili",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF92400E)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                notif.publishedAt?.let { dateStr ->
-                    Text(
-                        text = "📅 ${SakaiNotification.formatPublishedDate(dateStr) ?: dateStr}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                }
-            }
-
-            // Subtitle: Sender (for email) or Course Name (for Sakai)
-            if (notif.isEmail) {
-                notif.siteTitle?.let { senderName ->
-                    Surface(
-                        color = Color(0xFFE0F2FE),
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Text(
-                            text = "👤 Gönderen: $senderName",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0369A1),
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            } else {
-                notif.siteTitle?.let { site ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Text(
-                            text = "📚 $site",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            // Title
-            Text(
-                text = notif.title,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            // Body with Expand / Collapse
-            notif.body?.let { bodyText ->
-                val isLong = bodyText.length > 180 || bodyText.lines().size > 4
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = bodyText,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp,
-                        maxLines = if (isExpanded) Int.MAX_VALUE else 4
-                    )
-                    if (isLong) {
-                        Text(
-                            text = if (isExpanded) "▲ Daha Az Göster" else "▼ Tamamını Oku (Daha Fazla Göster)",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { isExpanded = !isExpanded }
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            // Link Action (Always fallback to portal/webmail if null or blank)
-            val effectiveUrl = notif.url?.takeIf { it.isNotBlank() } ?: if (notif.isEmail) {
-                "https://ogrmail.deu.edu.tr/"
-            } else {
-                "https://online.deu.edu.tr/portal"
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Text(
-                    text = if (notif.isEmail) "Webmail'e Git ↗" else "Duyuruyu Aç ↗",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clickable { onOpenUrl(effectiveUrl) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-            }
-        }
     }
 }

@@ -124,5 +124,19 @@ Bu belge, **DEU Sakai Notifier Android** (`deu-sakai-notifier-android`) projesin
   * *Güvensiz `TrustAllCerts` / `HostnameVerifier { _, _ -> true }` Kullanmak:* Ortadaki adam (MITM) saldırılarına kapı açacağı için kesinlikle reddedilmiş; resmi GlobalSign R46 ara sertifikaları ile tam X.509 PKI zincir doğrulaması seçilmiştir.
 * **Etkilenen Kapsam:** `DebisGrade.kt`, `DebisParser.kt`, `DebisClient.kt`, `DebisGradeStateManager.kt`, `NotificationHelper.kt`, `AlarmScheduler.kt`, `AlarmReceiver.kt`, `SakaiNotificationWorker.kt`, `MainScreen.kt`, `DebisParserTest.kt`, `AndroidManifest.xml`, `res/xml/network_security_config.xml`, `res/raw/globalsign_*.pem`, `docs/ARGON_HANDOVER.md`.
 
+### [DEC-016] Merkezi Senkronizasyon Koordinatörü, Şifreli Oturum Kalıcılığı, Zenginleştirilmiş Sakai Detayları ve Ana Ekran Widget'ı
+* **Tarih:** 2026-12-01
+* **Karar:**
+  1. `AlarmReceiver` içerisindeki doğrudan `goAsync()` ağ çağrıları kaldırılarak `OneTimeWorkRequest` (`ExistingWorkPolicy.KEEP`, `deu_sakai_expedited_sync`) üzerinden `SyncCoordinator` (`Mutex` + kalıcı 15 dakikalık `lastBackgroundSyncEpochMs` debounce) yapısına geçilmiş; `NotificationStateManager.filterNewNotifications()` ilk çalıştırmada `emptyList()` dönecek şekilde tam sessiz başlatmaya çekilmiştir.
+  2. `SecurePreferencesManager` üzerindeki plaintext `SharedPreferences` fallback'i tamamen kaldırılmış (`AEADBadTagException` durumunda bozuk şifreli dosya ve KeyStore anahtarı silinip yeniden oluşturulur); `backup_rules.xml` ve `data_extraction_rules.xml` ile şifreli tercihler bulut/cihaz yedeklemesinden hariç tutulmuştur. `SAKAI2SESSIONID`, `SAKAI_AFFINITY` ve OBS `PHPSESSID` çerezleri şifreli depoda saklanarak yeniden kullanılır; 401/oturum düşmesinde otomatik yeniden giriş yapılır ve kalıcı kimlik hatasında arka plan bildirimi üretilir.
+  3. `SakaiNotification` modeline `fromDisplayName`, `event`, `tool`, `ref` ve `attachments` alanları eklenmiş; `SakaiApiClient` üzerinden `/direct/` detay çekme ve `DownloadManager` ile ek dosya indirme desteği `NotificationDetailSheet` (`ModalBottomSheet`) ile sunulmuştur.
+  4. `MainScreen.kt` modüler `ui/components/` bileşenlerine bölünmüş, tüm sabit pastel renkler Dark Mode uyumlu `MaterialTheme.colorScheme` tokenlarına dönüştürülmüş (`DESIGN_SYSTEM.md`), `DeuSummaryWidgetProvider` ana ekran widget'ı ve JVM birim testleri (`NotificationStateManagerTest`, `SakaiParserEnrichmentTest`, `WebmailParserTest`) ile CI `testDebugUnitTest lintDebug` kapısı eklenmiştir.
+* **Gerekçe:** Arka plan AlarmManager/WorkManager yarış koşullarını ve ilk kurulum bildirim taşkınını önlemek, yedekleme/geri yükleme sonrası şifreli depolama güvenliğini sıkılaştırmak, duyuru eklerini uygulama içinden indirebilmek ve karanlık tema ile ana ekran özet widget deneyimini standartlaştırmak.
+* **Değerlendirilen Alternatifler & Seçilmeme Sebepleri:**
+  * *Plaintext SharedPreferences Fallback'ini Korumak:* Root'lu cihazlarda veya yedek geri yükleme sonrasında şifrelerin düz metin saklanma riskini doğurduğu için kesinlikle reddedilmiştir.
+  * *Harici Widget / DI Kütüphanesi Eklemek:* `AGENTS.md` §3 gereği yeni Gradle bağımlılığı eklenmeden standart Android SDK `AppWidgetProvider` + `RemoteViews` ve `DownloadManager` tercih edilmiştir.
+* **Etkilenen Kapsam:** `MainActivity.kt`, `SyncCoordinator.kt`, `AlarmReceiver.kt`, `SakaiNotificationWorker.kt`, `SecurePreferencesManager.kt`, `NotificationStateManager.kt`, `SakaiApiClient.kt`, `SakaiNotification.kt`, `SakaiParser.kt`, `NotificationHelper.kt`, `MainScreen.kt`, `ui/components/*`, `widget/DeuSummaryWidgetProvider.kt`, `backup_rules.xml`, `data_extraction_rules.xml`, `AndroidManifest.xml`, `.github/workflows/build-apk.yml`, `DESIGN_SYSTEM.md`, `app/src/test/...`.
+
+
 
 
