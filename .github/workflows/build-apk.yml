@@ -44,8 +44,11 @@ jobs:
             keytool -genkey -v -keystore app/release.keystore -alias deusakai -keyalg RSA -keysize 2048 -validity 10000 -storepass deusakai2026password -keypass deusakai2026password -dname "CN=DEU Sakai Notifier, OU=Mobile, O=DEU, L=Izmir, ST=Izmir, C=TR"
           fi
 
-      - name: Run Unit Tests and Lint
-        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
+      - name: Run Unit Tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --stacktrace
 
       - name: Build Universal Release APK
         run: ./gradlew assembleRelease --stacktrace

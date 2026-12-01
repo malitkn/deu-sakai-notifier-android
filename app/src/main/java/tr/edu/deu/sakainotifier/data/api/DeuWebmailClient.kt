@@ -77,16 +77,18 @@ class DeuWebmailClient(
 
         fun unescapeHtml(text: String): String {
             if (text.isBlank()) return text
-            return try {
-                Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            try {
+                val decoded = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY)?.toString()?.trim()
+                if (!decoded.isNullOrEmpty()) return decoded
             } catch (_: Exception) {
-                text.replace("&quot;", "\"")
-                    .replace("&amp;", "&")
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&#39;", "'")
-                    .trim()
             }
+            return text.replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+                .trim()
         }
         /**
          * Safely extracts a balanced JSON object starting at startBraceIndex ('{'),

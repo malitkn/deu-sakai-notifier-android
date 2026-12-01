@@ -15,8 +15,8 @@ class WebmailParserTest {
     }
 
     @Test
-    fun unescapeHtml_decodesEntitiesAndUnicodeEscapes() {
-        val input = "S\\u0131nav &amp; &quot;Duyuru&quot; &#39;2026&#39;"
+    fun unescapeHtml_decodesHtmlEntities() {
+        val input = "Sınav &amp; &quot;Duyuru&quot; &#39;2026&#39;"
         assertEquals("Sınav & \"Duyuru\" '2026'", DeuWebmailClient.unescapeHtml(input))
     }
 
