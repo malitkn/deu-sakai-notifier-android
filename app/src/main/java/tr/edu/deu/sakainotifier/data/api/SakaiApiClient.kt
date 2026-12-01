@@ -1,9 +1,15 @@
 package tr.edu.deu.sakainotifier.data.api
 
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import tr.edu.deu.sakainotifier.data.model.SakaiAttachment
 import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 import tr.edu.deu.sakainotifier.data.parser.SakaiParser
 import java.io.IOException
@@ -117,6 +123,126 @@ class SakaiApiClient(
             return@withContext Result.failure(Exception("Ağ bağlantı hatası: ${e.localizedMessage ?: e.message}", e))
         } catch (e: Exception) {
             return@withContext Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches enriched announcement/assignment details (full body & attachments)
+     * from Sakai `/direct/` using the notification's `ref` field.
+     */
+    suspend fun fetchNotificationDetail(
+        username: String,
+        password: String,
+        notification: SakaiNotification,
+        cachedSession: SakaiSession? = null,
+        onSessionUpdated: ((SakaiSession) -> Unit)? = null
+    ): Result<SakaiNotification> = withContext(Dispatchers.IO) {
+        val detailUrl = SakaiParser.resolveDetailUrl(notification)
+            ?: return@withContext Result.success(notification)
+
+        val normalizedUser = SakaiUsernameUtils.normalize(username)
+        if (sessionUsername != normalizedUser) {
+            currentSession = cachedSession
+            sessionUsername = normalizedUser
+        } else if (currentSession == null && cachedSession != null) {
+            currentSession = cachedSession
+        }
+
+        if (currentSession == null) {
+            when (val authRes = authClient.authenticate(normalizedUser, password)) {
+                is AuthResult.Success -> {
+                    currentSession = authRes.session
+                    onSessionUpdated?.invoke(authRes.session)
+                }
+                is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(authRes.message))
+                is AuthResult.Error -> return@withContext Result.failure(Exception(authRes.message, authRes.cause))
+            }
+        }
+
+        val session = currentSession ?: return@withContext Result.success(notification)
+
+        try {
+            val request = Request.Builder()
+                .url(detailUrl)
+                .get()
+                .header("Accept", "application/json, */*")
+                .header("Referer", PORTAL_URL)
+                .header("Cookie", session.toCookieHeader())
+                .header("User-Agent", SakaiAuthClient.USER_AGENT)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (response.code == 401 || response.code == 403 || response.request.url.encodedPath.contains("xlogin")) {
+                    currentSession = null
+                    when (val reAuth = authClient.authenticate(normalizedUser, password)) {
+                        is AuthResult.Success -> {
+                            currentSession = reAuth.session
+                            onSessionUpdated?.invoke(reAuth.session)
+                            val retryReq = request.newBuilder()
+                                .header("Cookie", reAuth.session.toCookieHeader())
+                                .build()
+                            httpClient.newCall(retryReq).execute().use { retryResp ->
+                                if (!retryResp.isSuccessful) return@withContext Result.success(notification)
+                                val retryBody = retryResp.body?.string().orEmpty()
+                                return@withContext Result.success(SakaiParser.enrichFromDetailJson(notification, retryBody))
+                            }
+                        }
+                        is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(reAuth.message))
+                        is AuthResult.Error -> return@withContext Result.success(notification)
+                    }
+                }
+                if (!response.isSuccessful) {
+                    return@withContext Result.success(notification)
+                }
+                Result.success(SakaiParser.enrichFromDetailJson(notification, rawBody))
+            }
+        } catch (_: Exception) {
+            Result.success(notification)
+        }
+    }
+
+    /**
+     * Enqueues a system DownloadManager request for a Sakai attachment with authenticated session cookies.
+     */
+    fun downloadAttachment(
+        context: Context,
+        attachment: SakaiAttachment,
+        session: SakaiSession?
+    ): Result<Long> {
+        return try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return Result.failure(IllegalStateException("DownloadManager kullanılamıyor"))
+
+            val resolvedUrl = if (attachment.url.startsWith("http")) {
+                attachment.url
+            } else {
+                val path = if (attachment.url.startsWith("/")) attachment.url else "/${attachment.url}"
+                "${SakaiAuthClient.BASE_URL}$path"
+            }
+
+            val safeName = attachment.name
+                .replace(Regex("[^a-zA-Z0-9._\\-ğüşöçıİĞÜŞÖÇ ]"), "_")
+                .ifBlank { "sakai_ek" }
+
+            val request = DownloadManager.Request(Uri.parse(resolvedUrl)).apply {
+                setTitle(safeName)
+                setDescription("DEU Sakai duyuru eki indiriliyor")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+                } else {
+                    setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
+                }
+                if (session != null) {
+                    addRequestHeader("Cookie", session.toCookieHeader())
+                }
+                addRequestHeader("User-Agent", SakaiAuthClient.USER_AGENT)
+            }
+
+            Result.success(dm.enqueue(request))
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

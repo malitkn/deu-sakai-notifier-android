@@ -43,6 +43,7 @@ import tr.edu.deu.sakainotifier.data.model.CourseGrade
 import tr.edu.deu.sakainotifier.data.model.SakaiAccount
 import tr.edu.deu.sakainotifier.data.model.SakaiNotification
 import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
+import tr.edu.deu.sakainotifier.ui.components.NotificationDetailSheet
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
 import tr.edu.deu.sakainotifier.data.updater.AppUpdateInfo
@@ -92,6 +93,7 @@ fun MainScreen(
     val totalSavedDebisGrades = savedDebisGradesByAccount.values.sumOf { it.size }
     var selectedGradeAccountFilter by remember { mutableStateOf<String?>(null) }
     var isSyncingDebisGrades by remember { mutableStateOf(false) }
+    var selectedNotificationForSheet by remember { mutableStateOf<SakaiNotification?>(null) }
 
     fun refreshSavedGradesState(accounts: List<SakaiAccount> = securePrefs.getAccounts()) {
         savedDebisGradesByAccount = accounts.associate {
@@ -2069,11 +2071,13 @@ fun MainScreen(
                 items(displayedNotifications) { notif ->
                     NotificationItemCard(
                         notif = notif,
-                        registeredAccounts = registeredAccounts
-                    ) { url ->
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                        context.startActivity(intent)
-                    }
+                        registeredAccounts = registeredAccounts,
+                        onShowDetail = { selectedNotificationForSheet = notif },
+                        onOpenUrl = { url ->
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            context.startActivity(intent)
+                        }
+                    )
                 }
             }
 
@@ -2215,6 +2219,14 @@ fun MainScreen(
             }
         )
     }
+
+    selectedNotificationForSheet?.let { selected ->
+        NotificationDetailSheet(
+            notification = selected,
+            securePrefs = securePrefs,
+            onDismiss = { selectedNotificationForSheet = null }
+        )
+    }
 }
 
 private fun canAccountLoginToObs(acc: SakaiAccount): Boolean {
@@ -2263,6 +2275,7 @@ private fun accountBadgeThemeFor(accountIndex: Int): AccountBadgeTheme {
 fun NotificationItemCard(
     notif: SakaiNotification,
     registeredAccounts: List<SakaiAccount>,
+    onShowDetail: () -> Unit = {},
     onOpenUrl: (String) -> Unit
 ) {
     val rawUsername = notif.accountUsername.orEmpty()
@@ -2284,7 +2297,7 @@ fun NotificationItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable { isExpanded = !isExpanded },
+            .clickable { onShowDetail() },
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         ),

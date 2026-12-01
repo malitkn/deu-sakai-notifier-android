@@ -258,6 +258,15 @@ class NotificationStateManager(context: Context) {
             obj.put("publishedAt", item.publishedAt)
             obj.put("accountUsername", item.accountUsername?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: currentUser)
             obj.put("isEmail", item.isEmail)
+            if (!item.fromDisplayName.isNullOrBlank()) obj.put("fromDisplayName", item.fromDisplayName)
+            if (!item.event.isNullOrBlank()) obj.put("event", item.event)
+            if (!item.tool.isNullOrBlank()) obj.put("tool", item.tool)
+            if (!item.ref.isNullOrBlank()) obj.put("ref", item.ref)
+            if (item.attachments.isNotEmpty()) {
+                val attArray = JSONArray()
+                item.attachments.forEach { attArray.put(it.toJson()) }
+                obj.put("attachments", attArray)
+            }
             array.put(obj)
         }
         prefs.edit().putString(getAccountKey(KEY_RECENT_NOTIFICATIONS), array.toString()).apply()
@@ -282,7 +291,12 @@ class NotificationStateManager(context: Context) {
                         publishedAt = obj.optString("publishedAt").takeIf { it.isNotBlank() }?.let { SakaiNotification.formatPublishedDate(it) ?: it },
                         rawJson = obj.toString(),
                         accountUsername = accUser,
-                        isEmail = obj.optBoolean("isEmail", false)
+                        isEmail = obj.optBoolean("isEmail", false),
+                        fromDisplayName = obj.optString("fromDisplayName").takeIf { it.isNotBlank() },
+                        event = obj.optString("event").takeIf { it.isNotBlank() },
+                        tool = obj.optString("tool").takeIf { it.isNotBlank() },
+                        ref = obj.optString("ref").takeIf { it.isNotBlank() },
+                        attachments = SakaiNotification.parseAttachmentsArray(obj.optJSONArray("attachments"))
                     )
                 )
             }
@@ -338,7 +352,12 @@ class NotificationStateManager(context: Context) {
                                         publishedAt = obj.optString("publishedAt").takeIf { it.isNotBlank() },
                                         rawJson = obj.toString(),
                                         accountUsername = notifUser,
-                                        isEmail = obj.optBoolean("isEmail", false)
+                                        isEmail = obj.optBoolean("isEmail", false),
+                                        fromDisplayName = obj.optString("fromDisplayName").takeIf { it.isNotBlank() },
+                                        event = obj.optString("event").takeIf { it.isNotBlank() },
+                                        tool = obj.optString("tool").takeIf { it.isNotBlank() },
+                                        ref = obj.optString("ref").takeIf { it.isNotBlank() },
+                                        attachments = SakaiNotification.parseAttachmentsArray(obj.optJSONArray("attachments"))
                                     )
                                 )
                             }
@@ -374,7 +393,12 @@ class NotificationStateManager(context: Context) {
                                 publishedAt = obj.optString("publishedAt").takeIf { it.isNotBlank() },
                                 rawJson = obj.toString(),
                                 accountUsername = notifUser,
-                                isEmail = obj.optBoolean("isEmail", false)
+                                isEmail = obj.optBoolean("isEmail", false),
+                                fromDisplayName = obj.optString("fromDisplayName").takeIf { it.isNotBlank() },
+                                event = obj.optString("event").takeIf { it.isNotBlank() },
+                                tool = obj.optString("tool").takeIf { it.isNotBlank() },
+                                ref = obj.optString("ref").takeIf { it.isNotBlank() },
+                                attachments = SakaiNotification.parseAttachmentsArray(obj.optJSONArray("attachments"))
                             )
                         )
                     }

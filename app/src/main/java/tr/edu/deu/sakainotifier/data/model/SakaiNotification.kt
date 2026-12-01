@@ -1,5 +1,6 @@
 package tr.edu.deu.sakainotifier.data.model
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -7,6 +8,44 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
+data class SakaiAttachment(
+    val name: String,
+    val url: String,
+    val sizeBytes: Long? = null,
+    val mimeType: String? = null
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("url", url)
+        if (sizeBytes != null) put("sizeBytes", sizeBytes)
+        if (!mimeType.isNullOrBlank()) put("mimeType", mimeType)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): SakaiAttachment? {
+            val url = obj.optString("url")
+                .ifBlank { obj.optString("href") }
+                .ifBlank { obj.optString("downloadUrl") }
+                .trim()
+            if (url.isBlank()) return null
+            val name = obj.optString("name")
+                .ifBlank { obj.optString("title") }
+                .ifBlank { obj.optString("filename") }
+                .ifBlank { url.substringAfterLast("/").ifBlank { "Ek Dosya" } }
+                .trim()
+            val size = if (obj.has("sizeBytes") && !obj.isNull("sizeBytes")) {
+                obj.optLong("sizeBytes")
+            } else if (obj.has("size") && !obj.isNull("size")) {
+                obj.optLong("size")
+            } else null
+            val mime = obj.optString("mimeType")
+                .ifBlank { obj.optString("type") }
+                .takeIf { it.isNotBlank() }
+            return SakaiAttachment(name = name, url = url, sizeBytes = size, mimeType = mime)
+        }
+    }
+}
 
 /**
  * Resilient data model representing a DEU Sakai notification.
@@ -21,7 +60,12 @@ data class SakaiNotification(
     val publishedAt: String?,
     val rawJson: String,
     val accountUsername: String? = null,
-    val isEmail: Boolean = false
+    val isEmail: Boolean = false,
+    val fromDisplayName: String? = null,
+    val event: String? = null,
+    val tool: String? = null,
+    val ref: String? = null,
+    val attachments: List<SakaiAttachment> = emptyList()
 ) {
     companion object {
         /**
@@ -93,6 +137,15 @@ data class SakaiNotification(
 
             val publishedAt = formatPublishedDate(rawDate)
 
+            val fromDisplayName = extractFromDisplayName(json)
+            val event = listOf("event", "eventName", "eventType", "type")
+                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+            val tool = listOf("tool", "toolTitle", "toolId", "source")
+                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+            val ref = listOf("ref", "reference", "entityRef", "entityReference")
+                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+            val attachments = parseAttachmentsArray(json.optJSONArray("attachments"))
+
             return SakaiNotification(
                 sakaiId = sakaiId,
                 contentHash = contentHash,
@@ -103,8 +156,46 @@ data class SakaiNotification(
                 publishedAt = publishedAt?.trim(),
                 rawJson = rawString,
                 accountUsername = accountUsername,
-                isEmail = isEmail
+                isEmail = isEmail,
+                fromDisplayName = fromDisplayName?.trim(),
+                event = event?.trim(),
+                tool = tool?.trim(),
+                ref = ref?.trim(),
+                attachments = attachments
             )
+        }
+
+        private fun extractFromDisplayName(json: JSONObject): String? {
+            val fromObj = json.optJSONObject("from")
+            if (fromObj != null) {
+                val display = fromObj.optString("displayName")
+                    .ifBlank { fromObj.optString("name") }
+                    .ifBlank { fromObj.optString("userDisplayName") }
+                if (display.isNotBlank()) return display
+            }
+            val keys = listOf(
+                "fromDisplayName",
+                "authorDisplayName",
+                "createdByDisplayName",
+                "userDisplayName",
+                "author",
+                "sender",
+                "from"
+            )
+            return keys.firstNotNullOfOrNull { key ->
+                val raw = json.opt(key)
+                if (raw is String && raw.isNotBlank()) raw else null
+            }
+        }
+
+        fun parseAttachmentsArray(array: JSONArray?): List<SakaiAttachment> {
+            if (array == null) return emptyList()
+            val list = mutableListOf<SakaiAttachment>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                SakaiAttachment.fromJson(obj)?.let { list.add(it) }
+            }
+            return list
         }
 
         /**
