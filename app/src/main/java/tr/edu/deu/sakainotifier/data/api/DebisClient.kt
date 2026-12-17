@@ -229,23 +229,32 @@ rkNz7Wn9gck=
                 val activeCookie = extractLatestSessionCookie(response)
                 val location = response.header("Location").orEmpty()
                 val responseBody = decodeResponseBytes(response.body?.bytes() ?: ByteArray(0))
-                val finalUrl = response.request.url.toString()
 
                 val isRedirectToApp = response.isRedirect &&
                     location.isNotBlank() &&
                     !location.contains("login.php", ignoreCase = true)
 
-                val stayedOnLogin = !isRedirectToApp && (
-                    finalUrl.endsWith("login.php", ignoreCase = true) ||
-                        responseBody.contains("id='local-login-form'", ignoreCase = true) ||
-                        responseBody.contains("id=\"local-login-form\"", ignoreCase = true) ||
-                        responseBody.contains("name='mail'", ignoreCase = true) ||
-                        responseBody.contains("name=\"mail\"", ignoreCase = true)
+                if (!response.isSuccessful && !response.isRedirect) {
+                    return@withContext Result.failure(
+                        IOException("OBS sunucusu geçici hata verdi (HTTP ${response.code}).")
                     )
+                }
 
-                if (stayedOnLogin) {
+                val hasExplicitCredentialError =
+                    responseBody.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
+                        responseBody.contains("hatalıdır", ignoreCase = true) ||
+                        responseBody.contains("şifre hatalı", ignoreCase = true) ||
+                        responseBody.contains("login-error", ignoreCase = true)
+
+                if (!isRedirectToApp && hasExplicitCredentialError) {
                     return@withContext Result.failure(
                         IllegalArgumentException("OBS girişi başarısız: E-posta kullanıcı adı veya şifre hatalı.")
+                    )
+                }
+
+                if (!isRedirectToApp) {
+                    return@withContext Result.failure(
+                        IOException("OBS oturumu geçici olarak açılamadı (HTTP ${response.code}).")
                     )
                 }
 

@@ -6,6 +6,8 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.regex.Pattern
 
 data class SakaiSession(
     val sakai2SessionId: String,
@@ -54,73 +56,172 @@ class SakaiAuthClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false) // Must not follow 302 redirect so authenticated session cookie is not discarded for guest session
         .followSslRedirects(false)
-        .build()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build(),
+    private val loginUrl: String = LOGIN_URL,
+    private val baseUrl: String = BASE_URL
 ) {
     companion object {
         const val LOGIN_URL = "https://online.deu.edu.tr/portal/xlogin"
         const val BASE_URL = "https://online.deu.edu.tr"
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+
+        fun extractCookies(cookieHeaders: List<String>): Map<String, String> {
+            val map = mutableMapOf<String, String>()
+            for (header in cookieHeaders) {
+                val part = header.substringBefore(";").trim()
+                val eqIdx = part.indexOf('=')
+                if (eqIdx > 0) {
+                    val name = part.substring(0, eqIdx).trim()
+                    val value = part.substring(eqIdx + 1).trim()
+                    if (name.isNotBlank()) {
+                        map[name] = value
+                    }
+                }
+            }
+            return map
+        }
+
+        fun extractLoginCsrfToken(html: String): String? {
+            val patterns = listOf(
+                Pattern.compile(
+                    "name\\s*=\\s*[\"']sakai_login_csrf[\"'][^>]*value\\s*=\\s*[\"']([^\"']+)[\"']",
+                    Pattern.CASE_INSENSITIVE
+                ),
+                Pattern.compile(
+                    "value\\s*=\\s*[\"']([^\"']+)[\"'][^>]*name\\s*=\\s*[\"']sakai_login_csrf[\"']",
+                    Pattern.CASE_INSENSITIVE
+                )
+            )
+            for (pattern in patterns) {
+                val matcher = pattern.matcher(html)
+                if (matcher.find()) {
+                    val token = matcher.group(1)?.trim()
+                    if (!token.isNullOrBlank()) return token
+                }
+            }
+            return null
+        }
+
+        fun isExplicitInvalidCredentialsBody(bodyText: String): Boolean {
+            return bodyText.contains("Kullanıcı adı yada şifreniz hatalı", ignoreCase = true) ||
+                bodyText.contains("Kullanıcı adı ya da şifreniz hatalı", ignoreCase = true) ||
+                bodyText.contains("Invalid login", ignoreCase = true)
+        }
     }
 
     suspend fun authenticate(username: String, password: String): AuthResult = withContext(Dispatchers.IO) {
         val normalizedUser = SakaiUsernameUtils.normalize(username)
-        val formBody = FormBody.Builder()
-            .add("eid", normalizedUser)
-            .add("pw", password)
-            .add("submit", "Giriş")
-            .build()
-
-        val request = Request.Builder()
-            .url(LOGIN_URL)
-            .post(formBody)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("Referer", LOGIN_URL)
-            .header("Origin", BASE_URL)
-            .header("User-Agent", USER_AGENT)
-            .build()
 
         try {
-            client.newCall(request).execute().use { response ->
-                val bodyText = response.body?.string().orEmpty()
+            for (attempt in 1..2) {
+                val accumulatedCookies = mutableMapOf<String, String>()
 
-                if (bodyText.contains("Kullanıcı adı yada şifreniz hatalı")) {
-                    return@withContext AuthResult.InvalidCredentials()
-                }
+                // Step 1: GET /portal/xlogin to obtain SAKAI_AFFINITY, pre-login SAKAI2SESSIONID, and sakai_login_csrf
+                val getRequest = Request.Builder()
+                    .url(loginUrl)
+                    .get()
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
 
-                var sakai2Session: String? = null
-                var sakaiAffinity: String? = null
-
-                // Extract cookies from Set-Cookie headers of this response and any prior response
-                val allResponses = listOfNotNull(response, response.priorResponse)
-                for (resp in allResponses) {
-                    val cookieHeaders = resp.headers("Set-Cookie")
-                    for (header in cookieHeaders) {
-                        val cookiePart = header.substringBefore(";").trim()
-                        if (cookiePart.startsWith("SAKAI2SESSIONID=")) {
-                            sakai2Session = cookiePart.substringAfter("SAKAI2SESSIONID=")
-                        } else if (cookiePart.startsWith("SAKAI_AFFINITY=")) {
-                            sakaiAffinity = cookiePart.substringAfter("SAKAI_AFFINITY=")
-                        }
+                val csrfToken: String? = client.newCall(getRequest).execute().use { getResp ->
+                    if (!getResp.isSuccessful) {
+                        return@withContext AuthResult.Error("Sakai giriş sayfası alınamadı (HTTP ${getResp.code}).")
                     }
+                    accumulatedCookies.putAll(extractCookies(getResp.headers("Set-Cookie")))
+                    val getBody = getResp.body?.string().orEmpty()
+                    extractLoginCsrfToken(getBody)
                 }
 
-                if (response.code == 200 && (bodyText.contains("xlogin") || bodyText.contains("Şifrenizi mi unuttunuz"))) {
-                    return@withContext AuthResult.InvalidCredentials("Giriş başarısız: Kullanıcı adı ya da şifreniz hatalı.")
+                // Step 2: POST /portal/xlogin with CSRF token and accumulated pre-login cookies
+                val formBuilder = FormBody.Builder()
+                if (!csrfToken.isNullOrBlank()) {
+                    formBuilder.add("sakai_login_csrf", csrfToken)
+                }
+                val formBody = formBuilder
+                    .add("eid", normalizedUser)
+                    .add("pw", password)
+                    .add("submit", "Giriş")
+                    .build()
+
+                val postReqBuilder = Request.Builder()
+                    .url(loginUrl)
+                    .post(formBody)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Referer", loginUrl)
+                    .header("Origin", baseUrl)
+                    .header("User-Agent", USER_AGENT)
+
+                if (accumulatedCookies.isNotEmpty()) {
+                    val cookieHeader = accumulatedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    postReqBuilder.header("Cookie", cookieHeader)
                 }
 
-                if (sakai2Session.isNullOrBlank()) {
-                    return@withContext AuthResult.Error(
-                        "Giriş başarılı olmadı (SAKAI2SESSIONID çerezi alınamadı, durum: ${response.code})."
+                var shouldRetry = false
+                client.newCall(postReqBuilder.build()).execute().use { response ->
+                    val bodyText = response.body?.string().orEmpty()
+                    val location = response.header("Location").orEmpty()
+
+                    // Merge cookies oldest-first so rotated SAKAI2SESSIONID overrides pre-login ID
+                    // while retaining SAKAI_AFFINITY from GET if POST does not re-emit it.
+                    val allResponses = listOfNotNull(response.priorResponse, response)
+                    for (resp in allResponses) {
+                        accumulatedCookies.putAll(extractCookies(resp.headers("Set-Cookie")))
+                    }
+
+                    if (isExplicitInvalidCredentialsBody(bodyText)) {
+                        return@withContext AuthResult.InvalidCredentials()
+                    }
+
+                    if (response.code !in 200..399) {
+                        return@withContext AuthResult.Error("Sakai sunucu hatası (HTTP ${response.code}).")
+                    }
+
+                    if (response.code == 200 && (
+                            bodyText.contains("xlogin", ignoreCase = true) ||
+                            bodyText.contains("sakai_login_csrf", ignoreCase = true) ||
+                            bodyText.contains("Şifrenizi mi unuttunuz", ignoreCase = true)
+                        )
+                    ) {
+                        if (attempt == 1) {
+                            shouldRetry = true
+                            return@use
+                        }
+                        return@withContext AuthResult.Error(
+                            "Sakai oturum doğrulaması tamamlanamadı (CSRF/oturum uyuşmazlığı)."
+                        )
+                    }
+
+                    if (response.code in 300..399 && location.contains("xlogin", ignoreCase = true)) {
+                        if (attempt == 1) {
+                            shouldRetry = true
+                            return@use
+                        }
+                        return@withContext AuthResult.Error("Sakai giriş yönlendirmesi başarısız oldu.")
+                    }
+
+                    val sakai2Session = accumulatedCookies["SAKAI2SESSIONID"]
+                    val sakaiAffinity = accumulatedCookies["SAKAI_AFFINITY"]
+
+                    if (sakai2Session.isNullOrBlank()) {
+                        return@withContext AuthResult.Error(
+                            "Giriş başarılı olmadı (SAKAI2SESSIONID çerezi alınamadı, durum: ${response.code})."
+                        )
+                    }
+
+                    return@withContext AuthResult.Success(
+                        SakaiSession(
+                            sakai2SessionId = sakai2Session,
+                            sakaiAffinity = sakaiAffinity
+                        )
                     )
                 }
-
-                return@withContext AuthResult.Success(
-                    SakaiSession(
-                        sakai2SessionId = sakai2Session,
-                        sakaiAffinity = sakaiAffinity
-                    )
-                )
+                if (shouldRetry) continue
             }
+            return@withContext AuthResult.Error("Sakai oturum doğrulaması tamamlanamadı.")
         } catch (e: IOException) {
             return@withContext AuthResult.Error("Ağ bağlantı hatası: ${e.localizedMessage ?: e.message}", e)
         } catch (e: Exception) {

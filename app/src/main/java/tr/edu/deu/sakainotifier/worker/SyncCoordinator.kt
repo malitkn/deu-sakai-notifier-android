@@ -8,6 +8,7 @@ import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthException
+import tr.edu.deu.sakainotifier.data.api.WebmailAuthException
 import tr.edu.deu.sakainotifier.data.storage.DebisGradeStateManager
 import tr.edu.deu.sakainotifier.data.storage.NotificationStateManager
 import tr.edu.deu.sakainotifier.data.storage.SecurePreferencesManager
@@ -168,27 +169,31 @@ object SyncCoordinator {
                             stateManager.markProcessed(newMails)
                         }
                     } else {
-                        val errMsg = mailResult.exceptionOrNull()?.message.orEmpty()
-                        if (errMsg.contains("hatalı", ignoreCase = true) ||
-                            errMsg.contains("kimlik doğrulama", ignoreCase = true)
-                        ) {
+                        val ex = mailResult.exceptionOrNull()
+                        if (ex is WebmailAuthException) {
                             if (securePrefs.shouldNotifyAuthFailure(account.username, "Webmail")) {
                                 NotificationHelper.showAuthFailureNotification(
                                     appContext,
                                     "Webmail",
                                     account.username,
-                                    errMsg
+                                    ex.message ?: "Öğrenci e-posta giriş bilgileri geçersiz."
                                 )
                             }
+                        } else if (ex is IOException) {
+                            anyNetworkFailure = true
                         }
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()
+                    if (e is IOException) {
+                        anyNetworkFailure = true
+                    }
                 }
             }
 
             // 3. Poll OBS / DEBİS Grades automatically (no CAPTCHA required)
-            if (checkGrades) {
+            val canLoginToObs = !account.emailAddress.isNullOrBlank() || account.shortUsername.any { !it.isDigit() }
+            if (checkGrades && canLoginToObs) {
                 try {
                     val cachedCookie = securePrefs.getObsSessionCookie(account.username)
                         ?: gradeStateManager.getSessionCookie(account.username)?.also { legacyCookie ->
@@ -228,10 +233,15 @@ object SyncCoordinator {
                                     ex.message ?: "OBS giriş bilgileri geçersiz."
                                 )
                             }
+                        } else if (ex is IOException) {
+                            anyNetworkFailure = true
                         }
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()
+                    if (e is IOException) {
+                        anyNetworkFailure = true
+                    }
                 }
             }
         }

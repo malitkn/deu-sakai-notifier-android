@@ -137,6 +137,17 @@ Bu belge, **DEU Sakai Notifier Android** (`deu-sakai-notifier-android`) projesin
   * *Harici Widget / DI Kütüphanesi Eklemek:* `AGENTS.md` §3 gereği yeni Gradle bağımlılığı eklenmeden standart Android SDK `AppWidgetProvider` + `RemoteViews` ve `DownloadManager` tercih edilmiştir.
 * **Etkilenen Kapsam:** `MainActivity.kt`, `SyncCoordinator.kt`, `AlarmReceiver.kt`, `SakaiNotificationWorker.kt`, `SecurePreferencesManager.kt`, `NotificationStateManager.kt`, `SakaiApiClient.kt`, `SakaiNotification.kt`, `SakaiParser.kt`, `NotificationHelper.kt`, `MainScreen.kt`, `ui/components/*`, `widget/DeuSummaryWidgetProvider.kt`, `backup_rules.xml`, `data_extraction_rules.xml`, `AndroidManifest.xml`, `.github/workflows/build-apk.yml`, `DESIGN_SYSTEM.md`, `app/src/test/...`.
 
+### [DEC-017] Sakai 2 Adımlı `sakai_login_csrf` El Sıkışması, Geçici Sunucu/Çerez Hatalarının Ayrıştırılması ve Ardışık Hata Eşiği
+* **Tarih:** 2026-12-17
+* **Karar:**
+  1. `SakaiAuthClient.authenticate()` doğrudan `POST /portal/xlogin` yerine önce `GET /portal/xlogin` ile `SAKAI_AFFINITY`, ön-oturum `SAKAI2SESSIONID` çerezlerini ve `sakai_login_csrf` gizli form tokenını alıp ardından `POST` yapacak şekilde 2 adımlı el sıkışmaya geçirildi (CSRF/pod uyuşmazlığında 1 kez otomatik yeniden deneme ile). `POST` yanıtında `SAKAI_AFFINITY` tekrar gönderilmediği için `GET` çerezleri ile birleştirilerek korunur.
+  2. `SakaiApiClient`, `DeuWebmailClient` (`WebmailAuthException` eklendi) ve `DebisClient` içerisindeki tüm HTTP 5xx, zaman aşımı, CSRF uyuşmazlığı (`Invalid request! No data was saved.`) veya yeniden giriş sonrası geçici 401/403 durumları kimlik doğrulama hatası yerine geçici `IOException` / `Error` olarak sınıflandırıldı; yalnızca sunucudan açıkça dönen kimlik reddi mesajlarında (`Kullanıcı adı yada şifreniz hatalı`, `Login failed.`, `Kullanıcı bilgileri hatalıdır`) kimlik hatası fırlatılır.
+  3. `SyncCoordinator` içerisine OBS not takibi için `canAccountLoginToObs` koruması eklendi ve `SecurePreferencesManager.shouldNotifyAuthFailure()` içine `AUTH_FAIL_CONSECUTIVE_THRESHOLD = 2` ardışık hata eşiği eklendi; böylece tekil ağ/oturum dalgalanmalarında kullanıcıya yanlış "Oturum Hatası / Şifrenizi güncelleyin" bildirimi gönderilmez.
+* **Gerekçe:** DEU Sakai'nin `sakai_login_csrf` zorunluluğu ve Kubernetes NGINX Ingress `SAKAI_AFFINITY` pod yönlendirmesi nedeniyle CSRF'siz `POST` isteklerinin HTTP 200 login uyarısı döndürmesi ve istemcilerin geçici HTTP 401/403/5xx yanıtlarını yanlışlıkla "şifre hatalı" şeklinde sınıflandırarak aralıklı sahte oturum hatası bildirimi üretmesini kalıcı olarak engellemek.
+* **Değerlendirilen Alternatifler & Seçilmeme Sebepleri:**
+  * *Oturum Çerezi Önbelleğini Tamamen Kaldırmak:* `GOVERNANCE.md` §4.2 ("çerezler geçerli olduğu sürece yeniden kullanılır") kuralına aykırı olduğu ve her 20 dakikada gereksiz login yükü oluşturacağı için reddedilmiştir.
+* **Etkilenen Kapsam:** `SakaiAuthClient.kt`, `SakaiApiClient.kt`, `DeuWebmailClient.kt`, `DebisClient.kt`, `SecurePreferencesManager.kt`, `SyncCoordinator.kt`, `MainScreen.kt`, `docs/SPEC.md`, `docs/DECISIONS.md`, `AuthSessionHandlingTest.kt`.
+
 
 
 

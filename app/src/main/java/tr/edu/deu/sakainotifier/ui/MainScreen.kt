@@ -39,6 +39,7 @@ import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
 import tr.edu.deu.sakainotifier.data.api.WebmailTestResult
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthClient
+import tr.edu.deu.sakainotifier.data.api.SakaiSession
 import tr.edu.deu.sakainotifier.data.api.SakaiUsernameUtils
 import tr.edu.deu.sakainotifier.data.model.CourseGrade
 import tr.edu.deu.sakainotifier.data.model.SakaiAccount
@@ -1006,13 +1007,25 @@ fun MainScreen(
                             singleLine = true
                         )
 
-                        fun saveAccountAndComplete(acc: SakaiAccount, feedbackMsg: String, isWarning: Boolean = false) {
+                        fun saveAccountAndComplete(
+                            acc: SakaiAccount,
+                            feedbackMsg: String,
+                            isWarning: Boolean = false,
+                            validatedSakaiSession: SakaiSession? = null
+                        ) {
                             if (editingAccountUsername != null && !editingAccountUsername.equals(acc.username, ignoreCase = true)) {
                                 securePrefs.removeAccount(editingAccountUsername!!)
                                 debisGradeStateManager.clearAccountState(editingAccountUsername!!)
                             }
 
                             securePrefs.saveAccount(acc)
+                            securePrefs.clearSessionCookies(acc.username)
+                            securePrefs.clearAuthFailureNotified(acc.username, "Sakai")
+                            securePrefs.clearAuthFailureNotified(acc.username, "Webmail")
+                            securePrefs.clearAuthFailureNotified(acc.username, "OBS")
+                            if (validatedSakaiSession != null) {
+                                securePrefs.saveSakaiSession(acc.username, validatedSakaiSession)
+                            }
                             registeredAccounts = securePrefs.getAccounts()
                             refreshSavedGradesState(registeredAccounts)
                             stateManager.checkAccountSwitch(acc.username)
@@ -1031,7 +1044,14 @@ fun MainScreen(
 
                             coroutineScope.launch {
                                 // Fetch and populate initial recent notifications for this account
-                                val initFetch = apiClient.fetchNotifications(acc.username, acc.password)
+                                val initFetch = apiClient.fetchNotifications(
+                                    username = acc.username,
+                                    password = acc.password,
+                                    cachedSession = securePrefs.getSakaiSession(acc.username),
+                                    onSessionUpdated = { newSession ->
+                                        securePrefs.saveSakaiSession(acc.username, newSession)
+                                    }
+                                )
                                 if (initFetch.isSuccess) {
                                     val list = initFetch.getOrDefault(emptyList())
                                     val tagged = list.map { it.copy(accountUsername = acc.username) }
@@ -1088,7 +1108,8 @@ fun MainScreen(
                                                         is WebmailTestResult.Success -> {
                                                             saveAccountAndComplete(
                                                                 SakaiAccount(normalizedUser, inputPassword, normalizedEmail),
-                                                                "✅ Giriş doğrulandı! $shortName için Sakai ve Öğrenci E-postası bağlandı."
+                                                                "✅ Giriş doğrulandı! $shortName için Sakai ve Öğrenci E-postası bağlandı.",
+                                                                validatedSakaiSession = res.session
                                                             )
                                                         }
                                                         is WebmailTestResult.ServerUnavailable -> {
@@ -1097,7 +1118,8 @@ fun MainScreen(
                                                             saveAccountAndComplete(
                                                                 SakaiAccount(normalizedUser, inputPassword, normalizedEmail),
                                                                 "⚠️ Sakai girişi doğrulandı ve kaydedildi! DEU E-posta sunucusuna şu an ulaşılamıyor (sunucu kapalı veya bakımda olabilir). Sunucu açıldığında mailleriniz arka planda otomatik taranacaktır.",
-                                                                isWarning = true
+                                                                isWarning = true,
+                                                                validatedSakaiSession = res.session
                                                             )
                                                         }
                                                         is WebmailTestResult.InvalidCredentials -> {
@@ -1113,7 +1135,8 @@ fun MainScreen(
                                                 } else {
                                                     saveAccountAndComplete(
                                                         SakaiAccount(normalizedUser, inputPassword, null),
-                                                        "✅ Giriş doğrulandı! $shortName Sakai hesabı başarıyla kaydedildi."
+                                                        "✅ Giriş doğrulandı! $shortName Sakai hesabı başarıyla kaydedildi.",
+                                                        validatedSakaiSession = res.session
                                                     )
                                                 }
                                             }
@@ -1354,8 +1377,16 @@ fun MainScreen(
                                                 val parts = mutableListOf<String>()
 
                                                 // 1. Check Sakai Announcements
-                                                val fetchRes = apiClient.fetchNotifications(acc.username, acc.password)
+                                                val fetchRes = apiClient.fetchNotifications(
+                                                    username = acc.username,
+                                                    password = acc.password,
+                                                    cachedSession = securePrefs.getSakaiSession(acc.username),
+                                                    onSessionUpdated = { newSession ->
+                                                        securePrefs.saveSakaiSession(acc.username, newSession)
+                                                    }
+                                                )
                                                 if (fetchRes.isSuccess) {
+                                                    securePrefs.clearAuthFailureNotified(acc.username, "Sakai")
                                                     val allList = fetchRes.getOrDefault(emptyList())
                                                     val tagged = allList.map { it.copy(accountUsername = acc.username) }
                                                     val newOnes = stateManager.filterNewNotifications(tagged)
@@ -1386,6 +1417,7 @@ fun MainScreen(
                                                         studentUsername = acc.username
                                                     )
                                                     if (mailRes.isSuccess) {
+                                                        securePrefs.clearAuthFailureNotified(acc.username, "Webmail")
                                                         val mailList = mailRes.getOrDefault(emptyList())
                                                         val newMails = stateManager.filterNewEmailNotifications(mailList)
                                                         if (newMails.isNotEmpty()) {
@@ -1408,6 +1440,7 @@ fun MainScreen(
                                                     val cachedCookie = debisGradeStateManager.getSessionCookie(acc.username)
                                                     val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
                                                     if (debisRes.isSuccess) {
+                                                        securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                                                         val (activeCookie, freshGrades) = debisRes.getOrThrow()
                                                         debisGradeStateManager.saveSessionCookie(acc.username, activeCookie)
                                                         if (freshGrades.isNotEmpty()) {

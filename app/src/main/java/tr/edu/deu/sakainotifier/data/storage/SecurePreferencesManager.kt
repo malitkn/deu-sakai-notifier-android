@@ -66,7 +66,9 @@ class SecurePreferencesManager(context: Context) {
         private const val KEY_SAKAI_AFFINITY_PREFIX = "key_sakai_affinity_"
         private const val KEY_OBS_PHPSESSID_PREFIX = "key_obs_phpsessid_"
         private const val KEY_AUTH_FAIL_NOTIFY_PREFIX = "key_auth_fail_notify_"
+        private const val KEY_AUTH_FAIL_COUNT_PREFIX = "key_auth_fail_count_"
         private const val AUTH_FAIL_COOLDOWN_MS = 12 * 60 * 60 * 1000L // 12 hours
+        const val AUTH_FAIL_CONSECUTIVE_THRESHOLD = 2
 
         // ENFORCED ARCHITECTURAL MINIMUM: 20 Minutes
         const val MIN_POLL_INTERVAL_MINUTES = 20
@@ -253,11 +255,17 @@ class SecurePreferencesManager(context: Context) {
 
     fun shouldNotifyAuthFailure(username: String, service: String): Boolean {
         val suffix = "${normalizeSessionUserKey(username)}_${service.lowercase()}"
-        val key = "$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix"
-        val lastNotified = prefs.getLong(key, 0L)
+        val countKey = "$KEY_AUTH_FAIL_COUNT_PREFIX$suffix"
+        val notifyKey = "$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix"
+        val newCount = prefs.getInt(countKey, 0) + 1
+        prefs.edit().putInt(countKey, newCount).apply()
+        if (newCount < AUTH_FAIL_CONSECUTIVE_THRESHOLD) {
+            return false
+        }
+        val lastNotified = prefs.getLong(notifyKey, 0L)
         val now = System.currentTimeMillis()
         if (now - lastNotified >= AUTH_FAIL_COOLDOWN_MS) {
-            prefs.edit().putLong(key, now).apply()
+            prefs.edit().putLong(notifyKey, now).apply()
             return true
         }
         return false
@@ -265,7 +273,10 @@ class SecurePreferencesManager(context: Context) {
 
     fun clearAuthFailureNotified(username: String, service: String) {
         val suffix = "${normalizeSessionUserKey(username)}_${service.lowercase()}"
-        prefs.edit().remove("$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix").apply()
+        prefs.edit()
+            .remove("$KEY_AUTH_FAIL_COUNT_PREFIX$suffix")
+            .remove("$KEY_AUTH_FAIL_NOTIFY_PREFIX$suffix")
+            .apply()
     }
 
     private fun saveAccounts(accounts: List<SakaiAccount>) {

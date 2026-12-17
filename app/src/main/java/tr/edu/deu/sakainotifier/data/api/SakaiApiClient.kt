@@ -21,7 +21,8 @@ class SakaiApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
-        .build()
+        .build(),
+    private val notificationsUrl: String = NOTIFICATIONS_URL
 ) {
     companion object {
         const val NOTIFICATIONS_URL = "https://online.deu.edu.tr/api/users/me/notifications"
@@ -34,6 +35,33 @@ class SakaiApiClient(
     fun invalidateSession() {
         currentSession = null
         sessionUsername = null
+    }
+
+    private fun isExpiredResponse(
+        response: okhttp3.Response,
+        contentType: String,
+        rawBody: String
+    ): Boolean {
+        return response.code == 401 ||
+            response.code == 403 ||
+            response.code in 300..399 ||
+            response.request.url.encodedPath.contains("xlogin") ||
+            (contentType.contains("text/html", ignoreCase = true) && (
+                rawBody.contains("xlogin", ignoreCase = true) ||
+                rawBody.contains("sakai_login_csrf", ignoreCase = true) ||
+                rawBody.contains("Giriş", ignoreCase = true)
+            ))
+    }
+
+    private fun mergeSessionCookies(base: SakaiSession, response: okhttp3.Response): SakaiSession {
+        val updatedCookies = mutableMapOf<String, String>()
+        val allResponses = listOfNotNull(response.priorResponse, response)
+        for (resp in allResponses) {
+            updatedCookies.putAll(SakaiAuthClient.extractCookies(resp.headers("Set-Cookie")))
+        }
+        val newSessionId = updatedCookies["SAKAI2SESSIONID"]?.takeIf { it.isNotBlank() } ?: base.sakai2SessionId
+        val newAffinity = updatedCookies["SAKAI_AFFINITY"]?.takeIf { it.isNotBlank() } ?: base.sakaiAffinity
+        return SakaiSession(sakai2SessionId = newSessionId, sakaiAffinity = newAffinity)
     }
 
     suspend fun fetchNotifications(
@@ -58,15 +86,15 @@ class SakaiApiClient(
                     onSessionUpdated?.invoke(authRes.session)
                 }
                 is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(authRes.message))
-                is AuthResult.Error -> return@withContext Result.failure(Exception(authRes.message, authRes.cause))
+                is AuthResult.Error -> return@withContext Result.failure(IOException(authRes.message, authRes.cause))
             }
         }
 
-        val session = currentSession ?: return@withContext Result.failure(Exception("Oturum başlatılamadı."))
+        val session = currentSession ?: return@withContext Result.failure(IOException("Oturum başlatılamadı."))
 
         try {
             val request = Request.Builder()
-                .url(NOTIFICATIONS_URL)
+                .url(notificationsUrl)
                 .get()
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Referer", PORTAL_URL)
@@ -78,49 +106,56 @@ class SakaiApiClient(
                 val contentType = response.header("Content-Type").orEmpty()
                 val rawBody = response.body?.string().orEmpty()
 
-                // Check if session has expired or redirected to login
-                val isExpired = response.code == 401 ||
-                        response.code == 403 ||
-                        response.code in 300..399 ||
-                        response.request.url.encodedPath.contains("xlogin") ||
-                        (contentType.contains("text/html") && (rawBody.contains("xlogin") || rawBody.contains("Giriş")))
-
-                if (isExpired) {
+                if (isExpiredResponse(response, contentType, rawBody)) {
                     // Re-authenticate once and retry
                     currentSession = null
                     when (val reAuth = authClient.authenticate(normalizedUser, password)) {
                         is AuthResult.Success -> {
-                            currentSession = reAuth.session
-                            onSessionUpdated?.invoke(reAuth.session)
                             val retryRequest = request.newBuilder()
                                 .header("Cookie", reAuth.session.toCookieHeader())
                                 .build()
 
                             httpClient.newCall(retryRequest).execute().use { retryResp ->
+                                val retryContentType = retryResp.header("Content-Type").orEmpty()
                                 val retryRawBody = retryResp.body?.string().orEmpty()
-                                if (retryResp.code == 401 || retryResp.code == 403) {
+                                if (isExpiredResponse(retryResp, retryContentType, retryRawBody)) {
                                     currentSession = null
-                                    return@withContext Result.failure(SakaiAuthException("Sakai oturumu yenilenemedi (HTTP ${retryResp.code})."))
+                                    return@withContext Result.failure(
+                                        IOException("Sakai oturumu yenilendi ancak bildirim servisi geçici olarak erişim vermedi (HTTP ${retryResp.code}).")
+                                    )
                                 }
                                 if (!retryResp.isSuccessful) {
-                                    return@withContext Result.failure(Exception("Bildirimler alınamadı (HTTP ${retryResp.code}). Detay: ${retryRawBody.take(120)}"))
+                                    return@withContext Result.failure(
+                                        IOException("Bildirimler alınamadı (HTTP ${retryResp.code}). Detay: ${retryRawBody.take(120)}")
+                                    )
                                 }
+                                val finalSession = mergeSessionCookies(reAuth.session, retryResp)
+                                currentSession = finalSession
+                                onSessionUpdated?.invoke(finalSession)
                                 return@withContext Result.success(SakaiParser.parseNotifications(retryRawBody))
                             }
                         }
                         is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(reAuth.message))
-                        is AuthResult.Error -> return@withContext Result.failure(Exception(reAuth.message, reAuth.cause))
+                        is AuthResult.Error -> return@withContext Result.failure(IOException(reAuth.message, reAuth.cause))
                     }
                 }
 
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(Exception("Bildirimler alınamadı (HTTP ${response.code}). Detay: ${rawBody.take(120)}"))
+                    return@withContext Result.failure(
+                        IOException("Bildirimler alınamadı (HTTP ${response.code}). Detay: ${rawBody.take(120)}")
+                    )
+                }
+
+                val mergedSession = mergeSessionCookies(session, response)
+                if (mergedSession != session) {
+                    currentSession = mergedSession
+                    onSessionUpdated?.invoke(mergedSession)
                 }
 
                 return@withContext Result.success(SakaiParser.parseNotifications(rawBody))
             }
         } catch (e: IOException) {
-            return@withContext Result.failure(Exception("Ağ bağlantı hatası: ${e.localizedMessage ?: e.message}", e))
+            return@withContext Result.failure(IOException("Ağ bağlantı hatası: ${e.localizedMessage ?: e.message}", e))
         } catch (e: Exception) {
             return@withContext Result.failure(e)
         }
@@ -155,7 +190,7 @@ class SakaiApiClient(
                     onSessionUpdated?.invoke(authRes.session)
                 }
                 is AuthResult.InvalidCredentials -> return@withContext Result.failure(SakaiAuthException(authRes.message))
-                is AuthResult.Error -> return@withContext Result.failure(Exception(authRes.message, authRes.cause))
+                is AuthResult.Error -> return@withContext Result.failure(IOException(authRes.message, authRes.cause))
             }
         }
 
@@ -172,19 +207,25 @@ class SakaiApiClient(
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
+                val contentType = response.header("Content-Type").orEmpty()
                 val rawBody = response.body?.string().orEmpty()
-                if (response.code == 401 || response.code == 403 || response.request.url.encodedPath.contains("xlogin")) {
+                if (isExpiredResponse(response, contentType, rawBody)) {
                     currentSession = null
                     when (val reAuth = authClient.authenticate(normalizedUser, password)) {
                         is AuthResult.Success -> {
-                            currentSession = reAuth.session
-                            onSessionUpdated?.invoke(reAuth.session)
                             val retryReq = request.newBuilder()
                                 .header("Cookie", reAuth.session.toCookieHeader())
                                 .build()
                             httpClient.newCall(retryReq).execute().use { retryResp ->
-                                if (!retryResp.isSuccessful) return@withContext Result.success(notification)
+                                val retryContentType = retryResp.header("Content-Type").orEmpty()
                                 val retryBody = retryResp.body?.string().orEmpty()
+                                if (isExpiredResponse(retryResp, retryContentType, retryBody) || !retryResp.isSuccessful) {
+                                    currentSession = null
+                                    return@withContext Result.success(notification)
+                                }
+                                val finalSession = mergeSessionCookies(reAuth.session, retryResp)
+                                currentSession = finalSession
+                                onSessionUpdated?.invoke(finalSession)
                                 return@withContext Result.success(SakaiParser.enrichFromDetailJson(notification, retryBody))
                             }
                         }
@@ -194,6 +235,11 @@ class SakaiApiClient(
                 }
                 if (!response.isSuccessful) {
                     return@withContext Result.success(notification)
+                }
+                val mergedSession = mergeSessionCookies(session, response)
+                if (mergedSession != session) {
+                    currentSession = mergedSession
+                    onSessionUpdated?.invoke(mergedSession)
                 }
                 Result.success(SakaiParser.enrichFromDetailJson(notification, rawBody))
             }

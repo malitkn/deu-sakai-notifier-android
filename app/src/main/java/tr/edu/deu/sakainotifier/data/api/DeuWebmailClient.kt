@@ -44,6 +44,8 @@ sealed class WebmailTestResult {
     data class ServerUnavailable(val message: String = "DEU e-posta sunucusuna şu an ulaşılamıyor.", val cause: Throwable? = null) : WebmailTestResult()
 }
 
+class WebmailAuthException(message: String) : Exception(message)
+
 class DeuWebmailClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false)
@@ -51,8 +53,11 @@ class DeuWebmailClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val baseUrl: String = BASE_URL
 ) {
+    private val loginUrl: String get() = "$baseUrl/?_task=login"
+    private val inboxUrl: String get() = "$baseUrl/?_task=mail&_mbox=INBOX"
     companion object {
         const val BASE_URL = "https://ogrmail.deu.edu.tr"
         const val LOGIN_URL = "https://ogrmail.deu.edu.tr/?_task=login"
@@ -127,6 +132,21 @@ class DeuWebmailClient(
             }
             return null
         }
+        fun isTransientLoginErrorBody(bodyText: String): Boolean {
+            return bodyText.contains("Invalid request", ignoreCase = true) ||
+                bodyText.contains("No data was saved", ignoreCase = true) ||
+                bodyText.contains("Geçersiz istek", ignoreCase = true) ||
+                bodyText.contains("Oturumunuz geçersiz", ignoreCase = true) ||
+                bodyText.contains("session is invalid", ignoreCase = true) ||
+                bodyText.contains("Connection to storage server failed", ignoreCase = true) ||
+                bodyText.contains("Depolama sunucusuna", ignoreCase = true)
+        }
+
+        fun isExplicitInvalidCredentialsBody(bodyText: String): Boolean {
+            return bodyText.contains("Giriş başarısız", ignoreCase = true) ||
+                bodyText.contains("Login failed", ignoreCase = true)
+        }
+
         fun extractCookies(cookieHeaders: List<String>): Map<String, String> {
             val map = mutableMapOf<String, String>()
             for (header in cookieHeaders) {
@@ -163,157 +183,181 @@ class DeuWebmailClient(
         }
 
         try {
-            // Step 1: GET login page to obtain initial roundcube_sessid, load balancer cookies and CSRF _token
-            val getRequest = Request.Builder()
-                .url(LOGIN_URL)
-                .get()
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            val accumulatedCookies = mutableMapOf<String, String>()
-            var initialSessId: String? = null
-            var loginToken: String? = null
-
-            client.newCall(getRequest).execute().use { getResp ->
-                val cookieHeaders = getResp.headers("Set-Cookie")
-                accumulatedCookies.putAll(extractCookies(cookieHeaders))
-                initialSessId = accumulatedCookies["roundcube_sessid"]
-
-                val bodyHtml = getResp.body?.string().orEmpty()
-                val tokenPattern = Pattern.compile("name=[\"']_token[\"']\\s+value=[\"']([^\"']+)[\"']")
-                val matcher = tokenPattern.matcher(bodyHtml)
-                if (matcher.find()) {
-                    loginToken = matcher.group(1)
-                } else {
-                    val reversedPattern = Pattern.compile("value=[\"']([^\"']+)[\"']\\s+name=[\"']_token[\"']")
-                    val reversedMatcher = reversedPattern.matcher(bodyHtml)
-                    if (reversedMatcher.find()) {
-                        loginToken = reversedMatcher.group(1)
-                    }
-                }
-            }
-
-            if (initialSessId.isNullOrBlank() || loginToken.isNullOrBlank()) {
-                return@withContext WebmailAuthResult.Error("Webmail oturum belirteci veya çerez alınamadı.")
-            }
-
-            // Step 2: POST credentials to authenticate with all accumulated initial cookies (including F5 sticky session)
-            val formBody = FormBody.Builder()
-                .add("_token", loginToken!!)
-                .add("_task", "login")
-                .add("_action", "login")
-                .add("_timezone", "Europe/Istanbul")
-                .add("_url", "")
-                .add("_user", normalizedEmail)
-                .add("_pass", pass)
-                .build()
-
-            val initialCookieHeader = accumulatedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-            val postRequest = Request.Builder()
-                .url(LOGIN_URL)
-                .post(formBody)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("Origin", BASE_URL)
-                .header("Referer", LOGIN_URL)
-                .header("Cookie", initialCookieHeader)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            client.newCall(postRequest).execute().use { postResp ->
-                if (postResp.code == 401) {
-                    return@withContext WebmailAuthResult.InvalidCredentials("Öğrenci e-posta adresi ya da şifreniz hatalı.")
-                }
-
-                val postCookieHeaders = postResp.headers("Set-Cookie")
-                accumulatedCookies.putAll(extractCookies(postCookieHeaders))
-
-                var currentSessId = accumulatedCookies["roundcube_sessid"] ?: initialSessId!!
-                var sessAuth: String? = accumulatedCookies["roundcube_sessauth"]
-
-                val location = postResp.header("Location").orEmpty()
-                val bodyText = postResp.body?.string().orEmpty()
-
-                // Check for failed login indications
-                if (location.contains("_task=login") ||
-                    bodyText.contains("Giriş başarısız") ||
-                    bodyText.contains("Login failed") ||
-                    bodyText.contains("rcmloginuser")
-                ) {
-                    return@withContext WebmailAuthResult.InvalidCredentials("Öğrenci e-posta adresi ya da şifreniz hatalı.")
-                }
-
-                // Check for successful 302 redirect to mail task
-                var requestToken = loginToken!!
-                if (location.contains("_token=")) {
-                    try {
-                        val parsedUri = Uri.parse(if (location.startsWith("http")) location else "$BASE_URL$location")
-                        val tokenInQuery = parsedUri.getQueryParameter("_token")
-                        if (!tokenInQuery.isNullOrBlank()) {
-                            requestToken = tokenInQuery
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                val isSuccess = postResp.code == 302 && (location.contains("_task=mail") || sessAuth != null) ||
-                        (postResp.code == 200 && sessAuth != null)
-
-                if (!isSuccess) {
-                    return@withContext WebmailAuthResult.InvalidCredentials("Öğrenci e-posta girişi başarısız oldu (HTTP ${postResp.code}).")
-                }
-
-                // Step 3: Warm up the session by loading INBOX to initialize IMAP state and extract authentic session request_token
-                val warmupCookieHeader = accumulatedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-                val targetInboxUrl = if (location.isNotBlank() && !location.contains("_task=login")) {
-                    if (location.startsWith("http")) location else "$BASE_URL$location"
-                } else {
-                    INBOX_URL
-                }
-
-                val inboxRequest = Request.Builder()
-                    .url(targetInboxUrl)
+            for (attempt in 1..2) {
+                // Step 1: GET login page to obtain initial roundcube_sessid, load balancer cookies and CSRF _token
+                val getRequest = Request.Builder()
+                    .url(loginUrl)
                     .get()
-                    .header("Referer", LOGIN_URL)
-                    .header("Cookie", warmupCookieHeader)
                     .header("User-Agent", USER_AGENT)
                     .build()
 
-                try {
-                    client.newCall(inboxRequest).execute().use { inboxResp ->
-                        val inboxCookieHeaders = inboxResp.headers("Set-Cookie")
-                        accumulatedCookies.putAll(extractCookies(inboxCookieHeaders))
-                        if (accumulatedCookies.containsKey("roundcube_sessid")) {
-                            currentSessId = accumulatedCookies["roundcube_sessid"]!!
-                        }
-                        if (accumulatedCookies.containsKey("roundcube_sessauth")) {
-                            sessAuth = accumulatedCookies["roundcube_sessauth"]
-                        }
+                val accumulatedCookies = mutableMapOf<String, String>()
+                var initialSessId: String? = null
+                var loginToken: String? = null
 
-                        val inboxHtml = inboxResp.body?.string().orEmpty()
-                        val envTokenPattern = Pattern.compile("[\"']request_token[\"']\\s*:\\s*[\"']([^\"']+)[\"']")
-                        val envMatcher = envTokenPattern.matcher(inboxHtml)
-                        if (envMatcher.find()) {
-                            val extractedToken = envMatcher.group(1)
-                            if (!extractedToken.isNullOrBlank()) {
-                                requestToken = extractedToken
-                            }
+                client.newCall(getRequest).execute().use { getResp ->
+                    if (!getResp.isSuccessful) {
+                        return@withContext WebmailAuthResult.Error("Webmail giriş sayfası alınamadı (HTTP ${getResp.code}).")
+                    }
+                    val cookieHeaders = getResp.headers("Set-Cookie")
+                    accumulatedCookies.putAll(extractCookies(cookieHeaders))
+                    initialSessId = accumulatedCookies["roundcube_sessid"]
+
+                    val bodyHtml = getResp.body?.string().orEmpty()
+                    val tokenPattern = Pattern.compile("name=[\"']_token[\"']\\s+value=[\"']([^\"']+)[\"']")
+                    val matcher = tokenPattern.matcher(bodyHtml)
+                    if (matcher.find()) {
+                        loginToken = matcher.group(1)
+                    } else {
+                        val reversedPattern = Pattern.compile("value=[\"']([^\"']+)[\"']\\s+name=[\"']_token[\"']")
+                        val reversedMatcher = reversedPattern.matcher(bodyHtml)
+                        if (reversedMatcher.find()) {
+                            loginToken = reversedMatcher.group(1)
                         }
                     }
-                } catch (_: Exception) {
-                    // Gracefully keep current requestToken and cookies if warmup has network hiccup
                 }
 
-                val session = WebmailSession(
-                    sessId = currentSessId,
-                    sessAuth = sessAuth,
-                    requestToken = requestToken,
-                    cookies = accumulatedCookies
-                )
+                if (initialSessId.isNullOrBlank() || loginToken.isNullOrBlank()) {
+                    if (attempt == 1) continue
+                    return@withContext WebmailAuthResult.Error("Webmail oturum belirteci veya çerez alınamadı.")
+                }
 
-                cachedSession = session
-                cachedEmail = normalizedEmail
-                return@withContext WebmailAuthResult.Success(session)
+                // Step 2: POST credentials to authenticate with all accumulated initial cookies (including F5 sticky session)
+                val formBody = FormBody.Builder()
+                    .add("_token", loginToken!!)
+                    .add("_task", "login")
+                    .add("_action", "login")
+                    .add("_timezone", "Europe/Istanbul")
+                    .add("_url", "")
+                    .add("_user", normalizedEmail)
+                    .add("_pass", pass)
+                    .build()
+
+                val initialCookieHeader = accumulatedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                val postRequest = Request.Builder()
+                    .url(loginUrl)
+                    .post(formBody)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", baseUrl)
+                    .header("Referer", loginUrl)
+                    .header("Cookie", initialCookieHeader)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+
+                var shouldRetry = false
+                client.newCall(postRequest).execute().use { postResp ->
+                    val postCookieHeaders = postResp.headers("Set-Cookie")
+                    accumulatedCookies.putAll(extractCookies(postCookieHeaders))
+
+                    var currentSessId = accumulatedCookies["roundcube_sessid"] ?: initialSessId!!
+                    var sessAuth: String? = accumulatedCookies["roundcube_sessauth"]
+
+                    val location = postResp.header("Location").orEmpty()
+                    val bodyText = postResp.body?.string().orEmpty()
+
+                    // 1. Transient CSRF / session / storage server errors (e.g. HTTP 401 "Invalid request! No data was saved.")
+                    if (isTransientLoginErrorBody(bodyText)) {
+                        if (attempt == 1) {
+                            shouldRetry = true
+                            return@use
+                        }
+                        return@withContext WebmailAuthResult.Error("Webmail geçici oturum/istek hatası (HTTP ${postResp.code}).")
+                    }
+
+                    // 2. Explicit credential rejection from Roundcube
+                    if (isExplicitInvalidCredentialsBody(bodyText)) {
+                        return@withContext WebmailAuthResult.InvalidCredentials("Öğrenci e-posta adresi ya da şifreniz hatalı.")
+                    }
+
+                    // 3. Any non-2xx/3xx status (including 500/502/503/429/403, or 401 without explicit invalid-creds marker)
+                    if (postResp.code !in 200..399) {
+                        return@withContext WebmailAuthResult.Error("Webmail sunucusu geçici hata verdi (HTTP ${postResp.code}).")
+                    }
+
+                    // 4. Redirected back to login or login form rendered without explicit invalid-creds marker
+                    if (location.contains("_task=login") || bodyText.contains("rcmloginuser")) {
+                        if (attempt == 1) {
+                            shouldRetry = true
+                            return@use
+                        }
+                        return@withContext WebmailAuthResult.Error("Webmail oturumu geçici olarak doğrulanamadı (HTTP ${postResp.code}).")
+                    }
+
+                    // 5. Check for successful 302 redirect to mail task
+                    var requestToken = loginToken!!
+                    if (location.contains("_token=")) {
+                        try {
+                            val parsedUri = Uri.parse(if (location.startsWith("http")) location else "$baseUrl$location")
+                            val tokenInQuery = parsedUri.getQueryParameter("_token")
+                            if (!tokenInQuery.isNullOrBlank()) {
+                                requestToken = tokenInQuery
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    val isSuccess = (postResp.code == 302 && (location.contains("_task=mail") || sessAuth != null)) ||
+                        (postResp.code == 200 && sessAuth != null)
+
+                    if (!isSuccess) {
+                        return@withContext WebmailAuthResult.Error("Öğrenci e-posta girişi tamamlanamadı (HTTP ${postResp.code}).")
+                    }
+
+                    // Step 3: Warm up the session by loading INBOX to initialize IMAP state and extract authentic session request_token
+                    val warmupCookieHeader = accumulatedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    val targetInboxUrl = if (location.isNotBlank() && !location.contains("_task=login")) {
+                        if (location.startsWith("http")) location else "$baseUrl$location"
+                    } else {
+                        inboxUrl
+                    }
+
+                    val inboxRequest = Request.Builder()
+                        .url(targetInboxUrl)
+                        .get()
+                        .header("Referer", loginUrl)
+                        .header("Cookie", warmupCookieHeader)
+                        .header("User-Agent", USER_AGENT)
+                        .build()
+
+                    try {
+                        client.newCall(inboxRequest).execute().use { inboxResp ->
+                            val inboxCookieHeaders = inboxResp.headers("Set-Cookie")
+                            accumulatedCookies.putAll(extractCookies(inboxCookieHeaders))
+                            if (accumulatedCookies.containsKey("roundcube_sessid")) {
+                                currentSessId = accumulatedCookies["roundcube_sessid"]!!
+                            }
+                            if (accumulatedCookies.containsKey("roundcube_sessauth")) {
+                                sessAuth = accumulatedCookies["roundcube_sessauth"]
+                            }
+
+                            val inboxHtml = inboxResp.body?.string().orEmpty()
+                            val envTokenPattern = Pattern.compile("[\"']request_token[\"']\\s*:\\s*[\"']([^\"']+)[\"']")
+                            val envMatcher = envTokenPattern.matcher(inboxHtml)
+                            if (envMatcher.find()) {
+                                val extractedToken = envMatcher.group(1)
+                                if (!extractedToken.isNullOrBlank()) {
+                                    requestToken = extractedToken
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Gracefully keep current requestToken and cookies if warmup has network hiccup
+                    }
+
+                    val session = WebmailSession(
+                        sessId = currentSessId,
+                        sessAuth = sessAuth,
+                        requestToken = requestToken,
+                        cookies = accumulatedCookies
+                    )
+
+                    cachedSession = session
+                    cachedEmail = normalizedEmail
+                    return@withContext WebmailAuthResult.Success(session)
+                }
+                if (shouldRetry) continue
             }
+            return@withContext WebmailAuthResult.Error("Webmail oturumu doğrulanamadı.")
         } catch (e: IOException) {
             return@withContext WebmailAuthResult.Error("Webmail bağlantı hatası: ${e.localizedMessage ?: e.message}", e)
         } catch (e: Exception) {
@@ -324,12 +368,12 @@ class DeuWebmailClient(
     suspend fun logout(session: WebmailSession? = cachedSession): Unit = withContext(Dispatchers.IO) {
         val sess = session ?: return@withContext
         try {
-            val logoutUrl = "$BASE_URL/?_task=logout&_token=${sess.requestToken}"
+            val logoutUrl = "$baseUrl/?_task=logout&_token=${sess.requestToken}"
             val request = Request.Builder()
                 .url(logoutUrl)
                 .get()
                 .header("Cookie", sess.toCookieHeader())
-                .header("Referer", INBOX_URL)
+                .header("Referer", inboxUrl)
                 .header("User-Agent", USER_AGENT)
                 .build()
 
@@ -379,17 +423,17 @@ class DeuWebmailClient(
         if (cachedSession == null) {
             when (val authRes = authenticate(normalizedEmail, pass)) {
                 is WebmailAuthResult.Success -> cachedSession = authRes.session
-                is WebmailAuthResult.InvalidCredentials -> return@withContext Result.failure(Exception(authRes.message))
-                is WebmailAuthResult.Error -> return@withContext Result.failure(Exception(authRes.message, authRes.cause))
+                is WebmailAuthResult.InvalidCredentials -> return@withContext Result.failure(WebmailAuthException(authRes.message))
+                is WebmailAuthResult.Error -> return@withContext Result.failure(IOException(authRes.message, authRes.cause))
             }
         }
 
-        var session = cachedSession ?: return@withContext Result.failure(Exception("Webmail oturumu başlatılamadı."))
+        var session = cachedSession ?: return@withContext Result.failure(IOException("Webmail oturumu başlatılamadı."))
 
         try {
             when (val searchRes = performSearchRequest(session, normalizedEmail, studentUsername)) {
                 is SearchResult.Success -> return@withContext Result.success(searchRes.notifications)
-                is SearchResult.Error -> return@withContext Result.failure(Exception(searchRes.message))
+                is SearchResult.Error -> return@withContext Result.failure(IOException(searchRes.message))
                 is SearchResult.SessionExpired -> {
                     // Session might have expired; retry once
                     cachedSession = null
@@ -398,12 +442,12 @@ class DeuWebmailClient(
                             session = reAuth.session
                             when (val retryRes = performSearchRequest(session, normalizedEmail, studentUsername)) {
                                 is SearchResult.Success -> return@withContext Result.success(retryRes.notifications)
-                                is SearchResult.Error -> return@withContext Result.failure(Exception(retryRes.message))
-                                is SearchResult.SessionExpired -> return@withContext Result.failure(Exception("Yeniden bağlanma sonrası e-postalar alınamadı: ${retryRes.reason}"))
+                                is SearchResult.Error -> return@withContext Result.failure(IOException(retryRes.message))
+                                is SearchResult.SessionExpired -> return@withContext Result.failure(IOException("Yeniden bağlanma sonrası e-postalar alınamadı: ${retryRes.reason}"))
                             }
                         }
-                        is WebmailAuthResult.InvalidCredentials -> return@withContext Result.failure(Exception(reAuth.message))
-                        is WebmailAuthResult.Error -> return@withContext Result.failure(Exception(reAuth.message, reAuth.cause))
+                        is WebmailAuthResult.InvalidCredentials -> return@withContext Result.failure(WebmailAuthException(reAuth.message))
+                        is WebmailAuthResult.Error -> return@withContext Result.failure(IOException(reAuth.message, reAuth.cause))
                     }
                 }
             }
@@ -423,14 +467,14 @@ class DeuWebmailClient(
         studentUsername: String
     ): SearchResult {
         val timestamp = System.currentTimeMillis()
-        val searchUrl = "$BASE_URL/?_task=mail&_action=search&_filter=UNSEEN&_scope=base&_mbox=INBOX&_remote=1&_unlock=loading$timestamp&_=$timestamp"
+        val searchUrl = "$baseUrl/?_task=mail&_action=search&_filter=UNSEEN&_scope=base&_mbox=INBOX&_remote=1&_unlock=loading$timestamp&_=$timestamp"
 
         val request = Request.Builder()
             .url(searchUrl)
             .get()
             .header("X-Requested-With", "XMLHttpRequest")
             .header("X-Roundcube-Request", session.requestToken)
-            .header("Referer", INBOX_URL)
+            .header("Referer", inboxUrl)
             .header("Cookie", session.toCookieHeader())
             .header("User-Agent", USER_AGENT)
             .build()

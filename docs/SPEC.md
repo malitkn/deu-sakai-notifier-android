@@ -1,19 +1,24 @@
 # DEU Sakai API Specification (Verified)
 
 ## 1. Authentication
-- **Method:** POST
-- **URL:** `https://online.deu.edu.tr/portal/xlogin`
+- **Flow:** 2-step handshake (`GET` then `POST`)
+- **Step 1 (Pre-Login):** `GET https://online.deu.edu.tr/portal/xlogin`
+  - Captures initial `Set-Cookie` headers (`SAKAI_AFFINITY` sticky pod cookie + pre-login `SAKAI2SESSIONID`)
+  - Parses hidden CSRF input `<input type="hidden" name="sakai_login_csrf" value="..." />`
+- **Step 2 (Login):** `POST https://online.deu.edu.tr/portal/xlogin`
 - **Headers:**
   - `Content-Type`: `application/x-www-form-urlencoded`
   - `Referer`: `https://online.deu.edu.tr/portal/xlogin`
   - `Origin`: `https://online.deu.edu.tr`
+  - `Cookie`: `SAKAI_AFFINITY=...; SAKAI2SESSIONID=...` (from Step 1)
   - `User-Agent`: Modern Chromium UA
 - **Payload:**
-  - `eid`: <STUDENT_ID> (URL-encoded)
-  - `pw`: <STUDENT_PASSWORD>
+  - `sakai_login_csrf`: `<CSRF_TOKEN>` (from Step 1)
+  - `eid`: `<STUDENT_ID>` (URL-encoded)
+  - `pw`: `<STUDENT_PASSWORD>`
   - `submit`: `Giriş`
-- **Success Criteria:** Set-Cookie headers capturing `SAKAI2SESSIONID` and `SAKAI_AFFINITY`.
-- **Failure Indicator:** Body contains `Kullanıcı adı yada şifreniz hatalı` or status != 302/200.
+- **Success Criteria:** Redirect (`302 -> /portal`) and rotated `SAKAI2SESSIONID` merged with `SAKAI_AFFINITY` from Step 1 (NGINX Ingress does not re-emit `SAKAI_AFFINITY` on `POST` once sent).
+- **Failure Indicator:** Explicit body error `Kullanıcı adı yada şifreniz hatalı` (`InvalidCredentials`). Generic HTTP 200 login form or 5xx without explicit credential error is treated as a transient CSRF/pod mismatch and retried rather than flagging credentials invalid.
 
 ## 2. Notification Polling
 - **Method:** GET
