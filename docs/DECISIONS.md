@@ -160,6 +160,17 @@ Bu belge, **DEU Sakai Notifier Android** (`deu-sakai-notifier-android`) projesin
   * *CAPTCHA'yı Otomatik Çözmek veya Atlatmak:* Güvenlik ve platform kuralları gereği kesinlikle reddedilmiştir.
 * **Etkilenen Kapsam:** `SecurePreferencesManager.kt`, `AlarmScheduler.kt`, `WorkScheduler.kt`, `DebisClient.kt`, `SyncCoordinator.kt`, `MainScreen.kt`, `LiveStatusCard.kt`, `AuthSessionHandlingTest.kt`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
 
+### [DEC-019] Ayrıştırılmış OBS CAPTCHA Görseli İndirme ve Kullanıcı Girişi Kanca Sözleşmesi (`ObsCaptchaInputHandler`)
+* **Tarih:** 2026-12-20
+* **Karar:**
+  1. `ObsCaptchaInputHandler.kt` dosyasında `ObsCaptchaChallenge` (`preLoginCookie`, `imageBytes`, `contentType`, `saveToFile()`), `ObsCaptchaInputHandler` (`suspend fun requestCaptchaCode(challenge): String?`) ve `DefaultObsCaptchaInputHandler` tanımlanmıştır.
+  2. `DebisClient.kt` içerisine `fetchCaptchaChallenge()` (önce `GET /login.php` ile `PHPSESSID` + `<img src='...captcha...'>` yolunu alır, ardından aynı çerezle görsel baytlarını indirir) ve `loginWithCaptcha()` (`mail`, `pass`, `mail_domain`, `kapca` payload'ı ile `POST /login.php` yapar) eklenmiştir.
+  3. `MainScreen.kt` içindeki manuel OBS not çekme çağrıları `DefaultObsCaptchaInputHandler` kancasına bağlanmıştır; uygulama içi diyalog UI'ı geliştirici tarafından haricen eklenecektir.
+* **Gerekçe:** Güvenlik kodu görselini ve eşleşen ön-oturum çerezini ağ katmanında temiz bir veri sözleşmesiyle sunarak, harici bir kullanıcı arayüzünün Kotlin/Android ağ detaylarını bilmeden yalnızca görseli gösterip girilen `kapca` metnini geri döndürebilmesini sağlamak.
+* **Değerlendirilen Alternatifler & Seçilmeme Sebepleri:**
+  * *Doğrudan UI Diyaloğu Eklemek:* Kullanıcının diyalog/giriş arayüzünü kendisinin tasarlamak istemesi nedeniyle UI katmanı kasıtlı olarak dışarıda bırakılmıştır.
+* **Etkilenen Kapsam:** `ObsCaptchaInputHandler.kt`, `DebisClient.kt`, `MainScreen.kt`, `AuthSessionHandlingTest.kt`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
+
 
 
 

@@ -17,6 +17,8 @@ import org.junit.Test
 import tr.edu.deu.sakainotifier.data.api.AuthResult
 import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
+import tr.edu.deu.sakainotifier.data.api.ObsCaptchaChallenge
+import tr.edu.deu.sakainotifier.data.api.ObsCaptchaInputHandler
 import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthClient
@@ -529,5 +531,188 @@ class AuthSessionHandlingTest {
         assertTrue(res.isFailure)
         val ex = res.exceptionOrNull()
         assertTrue("Expected ObsCaptchaRequiredException, got ${ex?.javaClass?.name}", ex is ObsCaptchaRequiredException)
+    }
+
+    @Test
+    fun debis_fetchCaptchaChallengeReturnsPreLoginCookieAndImageBytes() = runBlocking {
+        val expectedBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        var capturedCaptchaCookie: String? = null
+
+        val client = mockClient { req ->
+            when {
+                req.url.encodedPath == "/login.php" && req.method == "GET" -> {
+                    mockResponse(
+                        req,
+                        200,
+                        """<form id='local-login-form'><img id='captcha-image' src='captcha.php'></form>""",
+                        headers = listOf("Set-Cookie" to "PHPSESSID=pre-123; path=/")
+                    )
+                }
+                req.url.encodedPath == "/captcha.php" && req.method == "GET" -> {
+                    capturedCaptchaCookie = req.header("Cookie")
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "image/png")
+                        .body(expectedBytes.toResponseBody("image/png".toMediaType()))
+                        .build()
+                }
+                else -> mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val res = debisClient.fetchCaptchaChallenge()
+        assertTrue("Expected Success, got $res", res.isSuccess)
+        val challenge = res.getOrThrow()
+        assertEquals("PHPSESSID=pre-123", challenge.preLoginCookie)
+        assertEquals("PHPSESSID=pre-123", capturedCaptchaCookie)
+        assertTrue(challenge.imageBytes.contentEquals(expectedBytes))
+    }
+
+    @Test
+    fun debis_loginWithCaptchaSubmitsKapcaAndCookieAndAcceptsRotatedOrReusedSession() = runBlocking {
+        var capturedCookie: String? = null
+        var capturedForm: Map<String, String> = emptyMap()
+        val rotateCookie = AtomicInteger(1)
+
+        val client = mockClient { req ->
+            if (req.url.encodedPath == "/login.php" && req.method == "POST") {
+                capturedCookie = req.header("Cookie")
+                capturedForm = readForm(req)
+                val headers = if (rotateCookie.get() == 1) {
+                    listOf("Location" to "//index.php", "Set-Cookie" to "PHPSESSID=auth-999; path=/")
+                } else {
+                    listOf("Location" to "//index.php")
+                }
+                mockResponse(req, 302, "", headers = headers)
+            } else {
+                mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val rotatedRes = debisClient.loginWithCaptcha("ad.soyad@ogr.deu.edu.tr", "secret", "AB12C", "PHPSESSID=pre-123")
+        assertTrue(rotatedRes.isSuccess)
+        assertEquals("auth-999", rotatedRes.getOrThrow().substringAfter("PHPSESSID="))
+        assertEquals("PHPSESSID=pre-123", capturedCookie)
+        assertEquals("AB12C", capturedForm["kapca"])
+        assertEquals("ad.soyad", capturedForm["mail"])
+        assertEquals("@ogr.deu.edu.tr", capturedForm["mail_domain"])
+
+        rotateCookie.set(0)
+        val reusedRes = debisClient.loginWithCaptcha("ad.soyad@ogr.deu.edu.tr", "secret", "AB12C", "PHPSESSID=pre-123")
+        assertTrue(reusedRes.isSuccess)
+        assertEquals("PHPSESSID=pre-123", reusedRes.getOrThrow())
+    }
+
+    @Test
+    fun debis_fetchGradesWithCaptchaHandlerCompletesLoginWhenUserCodeProvided() = runBlocking {
+        val dummyPng = byteArrayOf(1, 2, 3, 4)
+        var capturedKapca: String? = null
+        var receivedChallenge: ObsCaptchaChallenge? = null
+
+        val client = mockClient { req ->
+            when {
+                req.url.encodedPath == "/modules/ogrenci/notgoruntuleme/index.php" && req.method == "GET" -> {
+                    val cookie = req.header("Cookie").orEmpty()
+                    if (cookie.contains("PHPSESSID=auth-ok")) {
+                        mockResponse(req, 200, """<select name="donem"><option value="333" selected>2026-2027</option></select>""")
+                    } else {
+                        mockResponse(req, 200, """<form id='local-login-form'><input name='mail'></form>""")
+                    }
+                }
+                req.url.encodedPath == "/login.php" && req.method == "GET" -> {
+                    mockResponse(
+                        req,
+                        200,
+                        """<img src='captcha.php'>""",
+                        headers = listOf("Set-Cookie" to "PHPSESSID=pre-777; path=/")
+                    )
+                }
+                req.url.encodedPath == "/captcha.php" && req.method == "GET" -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "image/png")
+                        .body(dummyPng.toResponseBody("image/png".toMediaType()))
+                        .build()
+                }
+                req.url.encodedPath == "/login.php" && req.method == "POST" -> {
+                    capturedKapca = readForm(req)["kapca"]
+                    mockResponse(
+                        req,
+                        302,
+                        "",
+                        headers = listOf("Location" to "//index.php", "Set-Cookie" to "PHPSESSID=auth-ok; path=/")
+                    )
+                }
+                req.url.encodedPath == "/modules/ogrenci/notgoruntuleme/index.ajax.php" && req.method == "POST" -> {
+                    mockResponse(req, 200, "[]", "application/json")
+                }
+                else -> mockResponse(req, 404)
+            }
+        }
+
+        val handler = ObsCaptchaInputHandler { challenge ->
+            receivedChallenge = challenge
+            "AB12C"
+        }
+
+        val debisClient = DebisClient(client = client)
+        val account = tr.edu.deu.sakainotifier.data.model.SakaiAccount(
+            username = "2024123456@ogr.deu.edu.tr",
+            password = "valid",
+            emailAddress = "ad.soyad@ogr.deu.edu.tr"
+        )
+        val res = debisClient.fetchAllCurrentTermGrades(account, cachedCookie = "PHPSESSID=expired", captchaHandler = handler)
+        assertTrue("Expected Success, got $res", res.isSuccess)
+        assertNotNull(receivedChallenge)
+        assertTrue(receivedChallenge!!.imageBytes.contentEquals(dummyPng))
+        assertEquals("AB12C", capturedKapca)
+        assertEquals("PHPSESSID=auth-ok", res.getOrThrow().first)
+    }
+
+    @Test
+    fun debis_fetchGradesWithCaptchaHandlerReturningNullFailsWithObsCaptchaRequiredException() = runBlocking {
+        val dummyPng = byteArrayOf(5, 6, 7, 8)
+        val client = mockClient { req ->
+            when {
+                req.url.encodedPath == "/login.php" && req.method == "GET" -> {
+                    mockResponse(
+                        req,
+                        200,
+                        """<img src='captcha.php'>""",
+                        headers = listOf("Set-Cookie" to "PHPSESSID=pre-888; path=/")
+                    )
+                }
+                req.url.encodedPath == "/captcha.php" && req.method == "GET" -> {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "image/png")
+                        .body(dummyPng.toResponseBody("image/png".toMediaType()))
+                        .build()
+                }
+                else -> mockResponse(req, 404)
+            }
+        }
+
+        val handler = ObsCaptchaInputHandler { null }
+        val debisClient = DebisClient(client = client)
+        val account = tr.edu.deu.sakainotifier.data.model.SakaiAccount(
+            username = "2024123456@ogr.deu.edu.tr",
+            password = "valid",
+            emailAddress = "ad.soyad@ogr.deu.edu.tr"
+        )
+        val res = debisClient.fetchAllCurrentTermGrades(account, cachedCookie = null, captchaHandler = handler)
+        assertTrue(res.isFailure)
+        assertTrue(res.exceptionOrNull() is ObsCaptchaRequiredException)
     }
 }

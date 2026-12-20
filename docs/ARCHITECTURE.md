@@ -187,6 +187,12 @@ deu-sakai-notifier-android/
 - [x] 13.2: `MainScreen.kt` aralık seçicisine `4 saat, 6 saat, 12 saat, 24 saat` seçeneklerinin eklenmesi ve `LiveStatusCard.kt` içinde saat/gün formatlaması
 - [x] 13.3: `DebisClient.kt` içinde `ObsCaptchaRequiredException` ayrımı (aşırı geniş `hatalıdır`/`login-error` eşleşmelerinin kaldırılması), `SyncCoordinator.kt` üzerinde sahte kimlik hatası bildirimi ile WorkManager retry döngüsünün durdurulması ve `MainScreen.kt` OBS çerezinin `SecurePreferencesManager` üzerinde birleştirilmesi
 
+### Task 14: Decoupled OBS CAPTCHA Challenge Fetch & Input Hook
+- [x] 14.1: `ObsCaptchaInputHandler.kt` (`ObsCaptchaChallenge`, `ObsCaptchaInputHandler`, `DefaultObsCaptchaInputHandler`) veri taşıyıcı ve kullanıcı girişi kanca sözleşmesinin oluşturulması
+- [x] 14.2: `DebisClient.kt` içerisine `fetchCaptchaChallenge()`, `loginWithCaptcha()` ve `fetchAllCurrentTermGrades(..., captchaHandler)` desteğinin eklenmesi
+- [x] 14.3: `MainScreen.kt` üzerinde `DefaultObsCaptchaInputHandler` kancasının bağlanması (UI diyaloğu olmaksızın)
+
+
 
 
 

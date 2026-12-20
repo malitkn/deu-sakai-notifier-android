@@ -94,6 +94,7 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.0")
 
     // Background Processing & WorkManager
     implementation(libs.androidx.work.runtime.ktx)

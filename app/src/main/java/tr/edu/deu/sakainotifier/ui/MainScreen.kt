@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tr.edu.deu.sakainotifier.data.api.AuthResult
 import tr.edu.deu.sakainotifier.data.api.DebisClient
+import tr.edu.deu.sakainotifier.data.api.DefaultObsCaptchaInputHandler
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
 import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.WebmailTestResult
@@ -82,6 +83,7 @@ fun MainScreen(
     val apiClient = remember { SakaiApiClient(authClient) }
     val webmailClient = remember { DeuWebmailClient() }
     val debisClient = remember { DebisClient() }
+    val obsCaptchaHandler = remember { DefaultObsCaptchaInputHandler() }
 
     var registeredAccounts by remember { mutableStateOf(securePrefs.getAccounts()) }
     var editingAccountUsername by remember { mutableStateOf<String?>(null) }
@@ -134,7 +136,7 @@ fun MainScreen(
                         securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
                         debisGradeStateManager.saveSessionCookie(acc.username, null)
                     }
-                val res = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
+                val res = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie, captchaHandler = obsCaptchaHandler)
                 if (res.isSuccess) {
                     securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                     val (activeCookie, freshGrades) = res.getOrThrow()
@@ -1458,7 +1460,7 @@ fun MainScreen(
                                                             securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
                                                             debisGradeStateManager.saveSessionCookie(acc.username, null)
                                                         }
-                                                    val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
+                                                    val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie, captchaHandler = obsCaptchaHandler)
                                                     if (debisRes.isSuccess) {
                                                         securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                                                         val (activeCookie, freshGrades) = debisRes.getOrThrow()

@@ -18,6 +18,7 @@ import java.nio.charset.CodingErrorAction
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.TimeUnit
+import java.util.regex.Pattern
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -44,6 +45,10 @@ class DebisClient(
         private const val GRADE_AJAX_PATH = "/modules/ogrenci/notgoruntuleme/index.ajax.php"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private val CAPTCHA_SRC_REGEX = Pattern.compile(
+            """<img[^>]+src=["']([^"']*captcha[^"']*)["']""",
+            Pattern.CASE_INSENSITIVE
+        )
 
         fun isExplicitInvalidCredentialsBody(bodyText: String): Boolean {
             return bodyText.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
@@ -297,6 +302,186 @@ rkNz7Wn9gck=
     }
 
     /**
+     * Fetches `GET /login.php`, captures the pre-login `PHPSESSID` cookie, and downloads
+     * the matching `captcha.php` image bytes so a UI layer can display it to the user.
+     */
+    suspend fun fetchCaptchaChallenge(): Result<ObsCaptchaChallenge> = withContext(Dispatchers.IO) {
+        try {
+            val loginReq = Request.Builder()
+                .url("$baseUrl/login.php")
+                .get()
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("User-Agent", USER_AGENT)
+                .build()
+
+            var preLoginCookie: String?
+            var captchaPath = "captcha.php"
+
+            client.newCall(loginReq).execute().use { loginResp ->
+                if (!loginResp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("OBS giriş sayfası alınamadı (HTTP ${loginResp.code}).")
+                    )
+                }
+                preLoginCookie = extractLatestSessionCookie(loginResp)
+                val loginHtml = decodeResponseBytes(loginResp.body?.bytes() ?: ByteArray(0))
+                val matcher = CAPTCHA_SRC_REGEX.matcher(loginHtml)
+                if (matcher.find()) {
+                    val found = matcher.group(1)?.trim()
+                    if (!found.isNullOrBlank()) {
+                        captchaPath = found
+                    }
+                }
+            }
+
+            val captchaUrl = when {
+                captchaPath.startsWith("http", ignoreCase = true) -> captchaPath
+                captchaPath.startsWith("/") -> "$baseUrl$captchaPath"
+                else -> "$baseUrl/$captchaPath"
+            }
+
+            val captchaReqBuilder = Request.Builder()
+                .url(captchaUrl)
+                .get()
+                .header("Referer", "$baseUrl/login.php")
+                .header("User-Agent", USER_AGENT)
+            if (!preLoginCookie.isNullOrBlank()) {
+                captchaReqBuilder.header("Cookie", preLoginCookie!!)
+            }
+
+            client.newCall(captchaReqBuilder.build()).execute().use { captchaResp ->
+                if (!captchaResp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("OBS güvenlik kodu görseli alınamadı (HTTP ${captchaResp.code}).")
+                    )
+                }
+                val activePreLoginCookie = extractLatestSessionCookie(captchaResp) ?: preLoginCookie
+                val imageBytes = captchaResp.body?.bytes() ?: ByteArray(0)
+                val contentType = captchaResp.header("Content-Type") ?: "image/png"
+
+                if (activePreLoginCookie.isNullOrBlank()) {
+                    return@withContext Result.failure(
+                        IOException("OBS ön oturum çerezi (PHPSESSID) alınamadı.")
+                    )
+                }
+                if (imageBytes.isEmpty()) {
+                    return@withContext Result.failure(
+                        IOException("OBS güvenlik kodu görseli boş döndü.")
+                    )
+                }
+
+                Result.success(
+                    ObsCaptchaChallenge(
+                        preLoginCookie = activePreLoginCookie,
+                        imageBytes = imageBytes,
+                        contentType = contentType
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Submits `POST /login.php` with the user-entered `kapca` security code and the matching
+     * `preLoginCookie` from [fetchCaptchaChallenge]. Returns the authenticated `PHPSESSID` cookie.
+     */
+    suspend fun loginWithCaptcha(
+        usernameOrEmail: String,
+        password: String,
+        captchaCode: String,
+        preLoginCookie: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUser = usernameOrEmail.substringBefore("@").trim()
+            val domainPart = usernameOrEmail.substringAfter("@", "").trim()
+            val mailDomain = if (domainPart.equals("deu.edu.tr", ignoreCase = true)) {
+                "@deu.edu.tr"
+            } else {
+                "@ogr.deu.edu.tr"
+            }
+
+            if (cleanUser.isEmpty() || cleanUser.all { it.isDigit() }) {
+                return@withContext Result.failure(
+                    IllegalArgumentException(
+                        "OBS girişi için öğrenci numarası yerine öğrenci e-posta adresi (ad.soyad@ogr.deu.edu.tr) gereklidir."
+                    )
+                )
+            }
+
+            val trimmedCaptcha = captchaCode.trim()
+            if (trimmedCaptcha.isEmpty()) {
+                return@withContext Result.failure(
+                    ObsCaptchaRequiredException("OBS güvenlik kodu boş bırakılamaz.")
+                )
+            }
+
+            val trimmedCookie = preLoginCookie.trim()
+            if (trimmedCookie.isEmpty()) {
+                return@withContext Result.failure(
+                    IOException("OBS ön oturum çerezi (PHPSESSID) eksik.")
+                )
+            }
+
+            val formBody = FormBody.Builder()
+                .add("mail", cleanUser)
+                .add("pass", password)
+                .add("mail_domain", mailDomain)
+                .add("kapca", trimmedCaptcha)
+                .build()
+
+            val request = Request.Builder()
+                .url("$baseUrl/login.php")
+                .post(formBody)
+                .header("Cookie", trimmedCookie)
+                .header("Referer", "$baseUrl/login.php")
+                .header("Origin", baseUrl)
+                .header("User-Agent", USER_AGENT)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val rotatedCookie = extractLatestSessionCookie(response)
+                val location = response.header("Location").orEmpty()
+                val responseBody = decodeResponseBytes(response.body?.bytes() ?: ByteArray(0))
+
+                val isRedirectToApp = response.isRedirect &&
+                    location.isNotBlank() &&
+                    !location.contains("login.php", ignoreCase = true)
+
+                if (!response.isSuccessful && !response.isRedirect) {
+                    return@withContext Result.failure(
+                        IOException("OBS sunucusu geçici hata verdi (HTTP ${response.code}).")
+                    )
+                }
+
+                if (!isRedirectToApp && isExplicitInvalidCredentialsBody(responseBody)) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException("OBS girişi başarısız: E-posta kullanıcı adı veya şifre hatalı.")
+                    )
+                }
+
+                if (!isRedirectToApp && isCaptchaRequiredBody(responseBody)) {
+                    return@withContext Result.failure(
+                        ObsCaptchaRequiredException("OBS güvenlik kodu hatalı veya süresi doldu.")
+                    )
+                }
+
+                if (!isRedirectToApp) {
+                    return@withContext Result.failure(
+                        IOException("OBS oturumu geçici olarak açılamadı (HTTP ${response.code}).")
+                    )
+                }
+
+                val activeCookie = rotatedCookie ?: trimmedCookie
+                Result.success(activeCookie)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Loads the grade viewing page to verify session permissions (required by OBS before AJAX calls)
      * and returns its HTML if authenticated, or null if the session is expired/invalid.
      */
@@ -344,7 +529,8 @@ rkNz7Wn9gck=
      */
     suspend fun fetchAllCurrentTermGrades(
         account: SakaiAccount,
-        cachedCookie: String? = null
+        cachedCookie: String? = null,
+        captchaHandler: ObsCaptchaInputHandler? = null
     ): Result<Pair<String, List<CourseGrade>>> = withContext(Dispatchers.IO) {
         try {
             val loginIdentity = account.emailAddress?.takeIf { it.isNotBlank() } ?: account.username
@@ -353,7 +539,24 @@ rkNz7Wn9gck=
             var indexHtml = activeCookie?.let { loadGradeIndexPage(it) }
 
             if (indexHtml == null) {
-                val loginResult = login(loginIdentity, account.password)
+                val loginResult = if (captchaHandler != null) {
+                    val challengeResult = fetchCaptchaChallenge()
+                    if (challengeResult.isFailure) {
+                        return@withContext Result.failure(
+                            challengeResult.exceptionOrNull() ?: IOException("OBS güvenlik kodu alınamadı.")
+                        )
+                    }
+                    val challenge = challengeResult.getOrThrow()
+                    val enteredCode = captchaHandler.requestCaptchaCode(challenge)?.trim()
+                    if (enteredCode.isNullOrBlank()) {
+                        return@withContext Result.failure(
+                            ObsCaptchaRequiredException("OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor.")
+                        )
+                    }
+                    loginWithCaptcha(loginIdentity, account.password, enteredCode, challenge.preLoginCookie)
+                } else {
+                    login(loginIdentity, account.password)
+                }
                 if (loginResult.isFailure) {
                     return@withContext Result.failure(
                         loginResult.exceptionOrNull() ?: IOException("OBS girişi başarısız.")
