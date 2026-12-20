@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import tr.edu.deu.sakainotifier.data.api.AuthResult
 import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
+import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.WebmailTestResult
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthClient
@@ -128,11 +129,17 @@ fun MainScreen(
                 if (index > 0) {
                     delay(1000)
                 }
-                val cachedCookie = debisGradeStateManager.getSessionCookie(acc.username)
+                val cachedCookie = securePrefs.getObsSessionCookie(acc.username)
+                    ?: debisGradeStateManager.getSessionCookie(acc.username)?.also { legacyCookie ->
+                        securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
+                        debisGradeStateManager.saveSessionCookie(acc.username, null)
+                    }
                 val res = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
                 if (res.isSuccess) {
+                    securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                     val (activeCookie, freshGrades) = res.getOrThrow()
-                    debisGradeStateManager.saveSessionCookie(acc.username, activeCookie)
+                    securePrefs.saveObsSessionCookie(acc.username, activeCookie)
+                    debisGradeStateManager.saveSessionCookie(acc.username, null)
                     if (freshGrades.isNotEmpty()) {
                         totalCoursesSynced += freshGrades.size
                         if (debisGradeStateManager.isFirstGradeBoot(acc.username) ||
@@ -150,7 +157,12 @@ fun MainScreen(
                         }
                     }
                 } else {
-                    lastErrorMsg = res.exceptionOrNull()?.message
+                    val err = res.exceptionOrNull()
+                    if (err is ObsCaptchaRequiredException) {
+                        securePrefs.saveObsSessionCookie(acc.username, null)
+                        debisGradeStateManager.saveSessionCookie(acc.username, null)
+                    }
+                    lastErrorMsg = err?.message
                 }
             }
 
@@ -1268,7 +1280,7 @@ fun MainScreen(
                             fontSize = 16.sp
                         )
                         Text(
-                            text = "Üniversite sunucusunu korumak için en düşük sınır 20 dakikadır.",
+                            text = "Üniversite sunucusunu korumak için kontrol aralığı 20 dakika ile 24 saat arasında seçilebilir.",
                             fontSize = 12.sp,
                             color = Color.Gray
                         )
@@ -1278,7 +1290,11 @@ fun MainScreen(
                             30 to "30 dk",
                             45 to "45 dk",
                             60 to "1 saat",
-                            120 to "2 saat"
+                            120 to "2 saat",
+                            240 to "4 saat",
+                            360 to "6 saat",
+                            720 to "12 saat",
+                            1440 to "24 saat"
                         )
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -1437,12 +1453,17 @@ fun MainScreen(
 
                                                 // 3. Check OBS / DEBİS Grades automatically if enabled
                                                 if (isGradeMonitoringActive && canAccountLoginToObs(acc)) {
-                                                    val cachedCookie = debisGradeStateManager.getSessionCookie(acc.username)
+                                                    val cachedCookie = securePrefs.getObsSessionCookie(acc.username)
+                                                        ?: debisGradeStateManager.getSessionCookie(acc.username)?.also { legacyCookie ->
+                                                            securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
+                                                            debisGradeStateManager.saveSessionCookie(acc.username, null)
+                                                        }
                                                     val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
                                                     if (debisRes.isSuccess) {
                                                         securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                                                         val (activeCookie, freshGrades) = debisRes.getOrThrow()
-                                                        debisGradeStateManager.saveSessionCookie(acc.username, activeCookie)
+                                                        securePrefs.saveObsSessionCookie(acc.username, activeCookie)
+                                                        debisGradeStateManager.saveSessionCookie(acc.username, null)
                                                         if (freshGrades.isNotEmpty()) {
                                                             if (debisGradeStateManager.isFirstGradeBoot(acc.username) ||
                                                                 debisGradeStateManager.getSavedGrades(acc.username).isEmpty()
@@ -1467,7 +1488,12 @@ fun MainScreen(
                                                             parts.add("notlar: ders bulunamadı")
                                                         }
                                                     } else {
-                                                        val gErr = debisRes.exceptionOrNull()?.message?.take(80) ?: "Bağlantı hatası"
+                                                        val obsEx = debisRes.exceptionOrNull()
+                                                        if (obsEx is ObsCaptchaRequiredException) {
+                                                            securePrefs.saveObsSessionCookie(acc.username, null)
+                                                            debisGradeStateManager.saveSessionCookie(acc.username, null)
+                                                        }
+                                                        val gErr = obsEx?.message?.take(80) ?: "Bağlantı hatası"
                                                         parts.add("OBS: ⚠️ $gErr")
                                                     }
                                                 } else if (isGradeMonitoringActive) {

@@ -182,5 +182,11 @@ deu-sakai-notifier-android/
 - [x] 12.3: `SakaiNotification` / `SakaiParser` zenginleştirme (`fromDisplayName`, `event`, `tool`, `ref`, `attachments`), `SakaiApiClient` detay çekme + `DownloadManager` ek indirme ve `NotificationDetailSheet` (`ModalBottomSheet`)
 - [x] 12.4: `DESIGN_SYSTEM.md`, `ui/components/` modülerizasyonu, tam Dark Mode `MaterialTheme.colorScheme` uyumu, `DeuSummaryWidgetProvider` ana ekran widget'ı, JUnit testleri (`NotificationStateManagerTest`, `SakaiParserEnrichmentTest`, `WebmailParserTest`) ve CI `testDebugUnitTest lintDebug` adımı
 
+### Task 13: Extended Poll Intervals (20 dk - 24 saat) & OBS CAPTCHA Error Isolation
+- [x] 13.1: `SecurePreferencesManager`, `AlarmScheduler` ve `WorkScheduler` üzerinde `MIN_POLL_INTERVAL_MINUTES = 20` alt sınırını koruyarak `MAX_POLL_INTERVAL_MINUTES = 1440` (24 saat) üst sınırı ve `.coerceIn(...)` kısıtlaması
+- [x] 13.2: `MainScreen.kt` aralık seçicisine `4 saat, 6 saat, 12 saat, 24 saat` seçeneklerinin eklenmesi ve `LiveStatusCard.kt` içinde saat/gün formatlaması
+- [x] 13.3: `DebisClient.kt` içinde `ObsCaptchaRequiredException` ayrımı (aşırı geniş `hatalıdır`/`login-error` eşleşmelerinin kaldırılması), `SyncCoordinator.kt` üzerinde sahte kimlik hatası bildirimi ile WorkManager retry döngüsünün durdurulması ve `MainScreen.kt` OBS çerezinin `SecurePreferencesManager` üzerinde birleştirilmesi
+
+
 
 

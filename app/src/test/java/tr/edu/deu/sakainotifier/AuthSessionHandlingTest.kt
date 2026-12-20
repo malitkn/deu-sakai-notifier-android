@@ -17,6 +17,7 @@ import org.junit.Test
 import tr.edu.deu.sakainotifier.data.api.AuthResult
 import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
+import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthException
@@ -428,5 +429,105 @@ class AuthSessionHandlingTest {
         val invalidRes = debisClient.login("ad.soyad@ogr.deu.edu.tr", "wrong")
         assertTrue(invalidRes.isFailure)
         assertTrue(invalidRes.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun debis_captchaErrorInsideLoginErrorDivFailsWithObsCaptchaRequiredExceptionNotIllegalArgument() = runBlocking {
+        val client = mockClient { req ->
+            if (req.url.encodedPath == "/login.php" && req.method == "POST") {
+                mockResponse(
+                    req,
+                    200,
+                    """<div class='login-error'>Güvenlik kodu hatalıdır.</div><img id='captcha-image' src='captcha.php'><input type='text' name='kapca'>"""
+                )
+            } else {
+                mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val res = debisClient.login("ad.soyad@ogr.deu.edu.tr", "valid")
+        assertTrue(res.isFailure)
+        val ex = res.exceptionOrNull()
+        assertTrue("Expected ObsCaptchaRequiredException, got ${ex?.javaClass?.name}", ex is ObsCaptchaRequiredException)
+        assertTrue(ex !is IllegalArgumentException)
+    }
+
+    @Test
+    fun debis_explicitInvalidCredentialsOnCaptchaFormStillFailsWithIllegalArgumentException() = runBlocking {
+        val client = mockClient { req ->
+            if (req.url.encodedPath == "/login.php" && req.method == "POST") {
+                mockResponse(
+                    req,
+                    200,
+                    """<div class='login-error'>Kullanıcı bilgileri hatalıdır.</div><img id='captcha-image' src='captcha.php'><input type='text' name='kapca'>"""
+                )
+            } else {
+                mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val res = debisClient.login("ad.soyad@ogr.deu.edu.tr", "wrong")
+        assertTrue(res.isFailure)
+        val ex = res.exceptionOrNull()
+        assertTrue("Expected IllegalArgumentException, got ${ex?.javaClass?.name}", ex is IllegalArgumentException)
+    }
+
+    @Test
+    fun debis_genericLoginErrorWithoutCredentialOrCaptchaMarkerFailsWithPlainIOException() = runBlocking {
+        val client = mockClient { req ->
+            if (req.url.encodedPath == "/login.php" && req.method == "POST") {
+                mockResponse(
+                    req,
+                    200,
+                    """<div class='login-error'>Geçici sistem hatası.</div>"""
+                )
+            } else {
+                mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val res = debisClient.login("ad.soyad@ogr.deu.edu.tr", "valid")
+        assertTrue(res.isFailure)
+        val ex = res.exceptionOrNull()
+        assertTrue("Expected IOException, got ${ex?.javaClass?.name}", ex is IOException)
+        assertTrue(ex !is ObsCaptchaRequiredException)
+        assertTrue(ex !is IllegalArgumentException)
+    }
+
+    @Test
+    fun debis_fetchGradesWhenSessionExpiredAndCaptchaRequiredPropagatesObsCaptchaRequiredException() = runBlocking {
+        val client = mockClient { req ->
+            when {
+                req.url.encodedPath == "/modules/ogrenci/notgoruntuleme/index.php" && req.method == "GET" -> {
+                    mockResponse(
+                        req,
+                        200,
+                        """<form id='local-login-form' action='login.php'><input name='mail'><img src='captcha.php'><input name='kapca'></form>"""
+                    )
+                }
+                req.url.encodedPath == "/login.php" && req.method == "POST" -> {
+                    mockResponse(
+                        req,
+                        200,
+                        """<div class='login-error'>Güvenlik kodu hatalıdır.</div><img src='captcha.php'><input name='kapca'>"""
+                    )
+                }
+                else -> mockResponse(req, 404)
+            }
+        }
+
+        val debisClient = DebisClient(client = client)
+        val account = tr.edu.deu.sakainotifier.data.model.SakaiAccount(
+            username = "2024123456@ogr.deu.edu.tr",
+            password = "valid",
+            emailAddress = "ad.soyad@ogr.deu.edu.tr"
+        )
+        val res = debisClient.fetchAllCurrentTermGrades(account, cachedCookie = "PHPSESSID=expired")
+        assertTrue(res.isFailure)
+        val ex = res.exceptionOrNull()
+        assertTrue("Expected ObsCaptchaRequiredException, got ${ex?.javaClass?.name}", ex is ObsCaptchaRequiredException)
     }
 }

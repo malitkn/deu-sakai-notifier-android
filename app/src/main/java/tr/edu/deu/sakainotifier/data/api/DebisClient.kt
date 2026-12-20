@@ -23,6 +23,14 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
+ * Thrown when OBS `login.php` requires a visual CAPTCHA (`captcha.php` / `kapca`)
+ * rather than failing due to invalid credentials or a transient server error.
+ */
+class ObsCaptchaRequiredException(
+    message: String = "OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor."
+) : IOException(message)
+
+/**
  * Handles automatic HTTP authentication and AJAX grade retrieval for DEÜ OBS (`https://obs.deu.edu.tr`).
  */
 class DebisClient(
@@ -36,6 +44,23 @@ class DebisClient(
         private const val GRADE_AJAX_PATH = "/modules/ogrenci/notgoruntuleme/index.ajax.php"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        fun isExplicitInvalidCredentialsBody(bodyText: String): Boolean {
+            return bodyText.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
+                bodyText.contains("Kullanıcı adı veya şifre hatalı", ignoreCase = true) ||
+                bodyText.contains("Kullanıcı adı yada şifre hatalı", ignoreCase = true) ||
+                bodyText.contains("şifreniz hatalı", ignoreCase = true) ||
+                bodyText.contains("şifre hatalı", ignoreCase = true) ||
+                bodyText.contains("parola hatalı", ignoreCase = true)
+        }
+
+        fun isCaptchaRequiredBody(bodyText: String): Boolean {
+            return bodyText.contains("captcha.php", ignoreCase = true) ||
+                bodyText.contains("name='kapca'", ignoreCase = true) ||
+                bodyText.contains("name=\"kapca\"", ignoreCase = true) ||
+                bodyText.contains("login-captcha", ignoreCase = true) ||
+                bodyText.contains("güvenlik kodu", ignoreCase = true)
+        }
 
         // GlobalSign GCC R46 OV TLS CA 2025 (Intermediate 1 for *.deu.edu.tr issued 2026-11-10)
         // Included because obs.deu.edu.tr omits this intermediate in its TLS handshake chain.
@@ -240,15 +265,15 @@ rkNz7Wn9gck=
                     )
                 }
 
-                val hasExplicitCredentialError =
-                    responseBody.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
-                        responseBody.contains("hatalıdır", ignoreCase = true) ||
-                        responseBody.contains("şifre hatalı", ignoreCase = true) ||
-                        responseBody.contains("login-error", ignoreCase = true)
-
-                if (!isRedirectToApp && hasExplicitCredentialError) {
+                if (!isRedirectToApp && isExplicitInvalidCredentialsBody(responseBody)) {
                     return@withContext Result.failure(
                         IllegalArgumentException("OBS girişi başarısız: E-posta kullanıcı adı veya şifre hatalı.")
+                    )
+                }
+
+                if (!isRedirectToApp && isCaptchaRequiredBody(responseBody)) {
+                    return@withContext Result.failure(
+                        ObsCaptchaRequiredException("OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor.")
                     )
                 }
 

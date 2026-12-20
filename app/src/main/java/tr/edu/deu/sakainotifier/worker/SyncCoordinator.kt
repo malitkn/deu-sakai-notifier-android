@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import tr.edu.deu.sakainotifier.data.api.DebisClient
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
+import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthException
 import tr.edu.deu.sakainotifier.data.api.WebmailAuthException
@@ -222,19 +223,26 @@ object SyncCoordinator {
                             }
                         }
                     } else {
-                        val ex = debisRes.exceptionOrNull()
-                        if (ex is IllegalArgumentException) {
-                            securePrefs.saveObsSessionCookie(account.username, null)
-                            if (securePrefs.shouldNotifyAuthFailure(account.username, "OBS")) {
-                                NotificationHelper.showAuthFailureNotification(
-                                    appContext,
-                                    "OBS / DEBİS",
-                                    account.username,
-                                    ex.message ?: "OBS giriş bilgileri geçersiz."
-                                )
+                        when (val ex = debisRes.exceptionOrNull()) {
+                            is ObsCaptchaRequiredException -> {
+                                // OBS requires visual CAPTCHA; clear stale cookie and avoid false credential alerts or WorkManager retries
+                                securePrefs.saveObsSessionCookie(account.username, null)
+                                securePrefs.clearAuthFailureNotified(account.username, "OBS")
                             }
-                        } else if (ex is IOException) {
-                            anyNetworkFailure = true
+                            is IllegalArgumentException -> {
+                                securePrefs.saveObsSessionCookie(account.username, null)
+                                if (securePrefs.shouldNotifyAuthFailure(account.username, "OBS")) {
+                                    NotificationHelper.showAuthFailureNotification(
+                                        appContext,
+                                        "OBS / DEBİS",
+                                        account.username,
+                                        ex.message ?: "OBS giriş bilgileri geçersiz."
+                                    )
+                                }
+                            }
+                            is IOException -> {
+                                anyNetworkFailure = true
+                            }
                         }
                     }
                 } catch (e: Exception) {

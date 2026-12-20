@@ -148,6 +148,18 @@ Bu belge, **DEU Sakai Notifier Android** (`deu-sakai-notifier-android`) projesin
   * *Oturum Çerezi Önbelleğini Tamamen Kaldırmak:* `GOVERNANCE.md` §4.2 ("çerezler geçerli olduğu sürece yeniden kullanılır") kuralına aykırı olduğu ve her 20 dakikada gereksiz login yükü oluşturacağı için reddedilmiştir.
 * **Etkilenen Kapsam:** `SakaiAuthClient.kt`, `SakaiApiClient.kt`, `DeuWebmailClient.kt`, `DebisClient.kt`, `SecurePreferencesManager.kt`, `SyncCoordinator.kt`, `MainScreen.kt`, `docs/SPEC.md`, `docs/DECISIONS.md`, `AuthSessionHandlingTest.kt`.
 
+### [DEC-018] Genişletilmiş Kontrol Aralığı Seçenekleri (20 dk – 24 saat) ve OBS CAPTCHA Hata İzolasyonu
+* **Tarih:** 2026-12-20
+* **Karar:**
+  1. `DEC-002` kapsamındaki minimum 20 dakika (`MIN_POLL_INTERVAL_MINUTES = 20`) alt sınırı korunarak kontrol aralığı üst sınırı `MAX_POLL_INTERVAL_MINUTES = 1440` (24 saat) olarak tanımlanmış; `SecurePreferencesManager`, `AlarmScheduler` ve `WorkScheduler` üzerinde `.coerceIn(MIN, MAX)` uygulanmıştır. `MainScreen.kt` aralık seçicisine `4 saat`, `6 saat`, `12 saat` ve `24 saat` seçenekleri eklenmiş, `LiveStatusCard.kt` içinde çok saatli/günlük süre ve tarih gösterimleri okunaklı hale getirilmiştir.
+  2. `DebisClient.kt` içerisine `ObsCaptchaRequiredException` (`IOException` alt sınıfı) eklenerek aşırı geniş `hatalıdır` ve `login-error` kimlik reddi eşleşmeleri kaldırılmıştır. Yalnızca açık kimlik reddi ifadelerinde `IllegalArgumentException`, güvenlik kodu (`captcha.php`, `kapca`, `login-captcha`, `güvenlik kodu`) tespitinde `ObsCaptchaRequiredException` fırlatılır.
+  3. `SyncCoordinator.kt` üzerinde `ObsCaptchaRequiredException` yakalandığında önbellekteki OBS çerezi temizlenir, sahte "Oturum Hatası / Şifrenizi güncelleyin" bildirimi üretilmez ve `anyNetworkFailure = true` işaretlenmeyerek `WorkManager` retry fırtınası önlenir. `MainScreen.kt` üzerindeki manuel OBS not yenileme akışları da `SecurePreferencesManager` şifreli OBS çerez deposuyla birleştirilmiştir (eski düz çerezlerden tek seferlik taşıma ile).
+* **Gerekçe:** `obs.deu.edu.tr/login.php` yerel giriş formuna güvenlik kodu (`captcha.php` / `kapca`) eklenmesi nedeniyle arka planda otomatik OBS oturum yenilemesinin `login-error` / `hatalıdır` ifadeleri üzerinden yanlışlıkla "şifre hatalı" şeklinde sınıflandırılıp günde 1–2 kez sahte oturum hatası bildirimi üretmesini engellemek ve kullanıcıya 20 dakikadan 24 saate kadar esnek kontrol aralığı sunmak.
+* **Değerlendirilen Alternatifler & Seçilmeme Sebepleri:**
+  * *Minimum Kontrol Aralığını 2 Saate Çıkarmak:* `DEC-002` ile uyumlu olmakla birlikte Sakai ve Webmail bildirimlerini gereksiz yere geciktireceği için alt sınır 20 dakikada bırakılıp üst seçenekler 24 saate genişletilmiştir.
+  * *CAPTCHA'yı Otomatik Çözmek veya Atlatmak:* Güvenlik ve platform kuralları gereği kesinlikle reddedilmiştir.
+* **Etkilenen Kapsam:** `SecurePreferencesManager.kt`, `AlarmScheduler.kt`, `WorkScheduler.kt`, `DebisClient.kt`, `SyncCoordinator.kt`, `MainScreen.kt`, `LiveStatusCard.kt`, `AuthSessionHandlingTest.kt`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
+
 
 
 
