@@ -8,8 +8,6 @@ android {
     namespace = "tr.edu.deu.sakainotifier"
     compileSdk = 34
 
-
-    
     defaultConfig {
         applicationId = "tr.edu.deu.sakainotifier"
         minSdk = 24
@@ -84,8 +82,6 @@ android {
 
     lint {
         disable += setOf("UseExactAlarm", "ScheduleExactAlarm")
-       abortOnError = false 
-       disable += "InvalidFragmentVersionForActivityResult"
     }
 }
 
@@ -98,7 +94,6 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.0")
 
     // Background Processing & WorkManager
     implementation(libs.androidx.work.runtime.ktx)
@@ -117,6 +112,4 @@ dependencies {
     androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
-
-    implementation("androidx.fragment:fragment-ktx:1.6.2")
 }

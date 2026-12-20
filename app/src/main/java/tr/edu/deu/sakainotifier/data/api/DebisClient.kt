@@ -1,9 +1,9 @@
 package tr.edu.deu.sakainotifier.data.api
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -24,10 +24,10 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-class ObsCaptchaRequiredException(
-    message: String = "OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor."
-) : IOException(message)
-
+/**
+ * Handles automatic HTTP authentication via DEÜ Keycloak OIDC SSO and AJAX grade retrieval
+ * for DEÜ OBS (`https://obs.deu.edu.tr`).
+ */
 class DebisClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val client: OkHttpClient = buildDefaultObsHttpClient()
@@ -35,17 +35,25 @@ class DebisClient(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://obs.deu.edu.tr"
+        private const val SSO_LOGIN_PATH = "/sso_login.php"
         private const val GRADE_PAGE_PATH = "/modules/ogrenci/notgoruntuleme/index.php"
         private const val GRADE_AJAX_PATH = "/modules/ogrenci/notgoruntuleme/index.ajax.php"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        private val CAPTCHA_SRC_REGEX = Pattern.compile(
-            """<img[^>]+src=["']([^"']*captcha[^"']*)["']""",
+
+        private val KC_FORM_ACTION_PRIMARY_REGEX = Pattern.compile(
+            """<form[^>]*id\s*=\s*["']kc-form-login["'][^>]*action\s*=\s*["']([^"']+)["']""",
+            Pattern.CASE_INSENSITIVE
+        )
+        private val KC_FORM_ACTION_FALLBACK_REGEX = Pattern.compile(
+            """<form[^>]*action\s*=\s*["']([^"']*login-actions/authenticate[^"']*)["']""",
             Pattern.CASE_INSENSITIVE
         )
 
         fun isExplicitInvalidCredentialsBody(bodyText: String): Boolean {
-            return bodyText.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
+            return bodyText.contains("Geçersiz kullanıcı adı veya şifre", ignoreCase = true) ||
+                bodyText.contains("Invalid username or password", ignoreCase = true) ||
+                bodyText.contains("Kullanıcı bilgileri hatalıdır", ignoreCase = true) ||
                 bodyText.contains("Kullanıcı adı veya şifre hatalı", ignoreCase = true) ||
                 bodyText.contains("Kullanıcı adı yada şifre hatalı", ignoreCase = true) ||
                 bodyText.contains("şifreniz hatalı", ignoreCase = true) ||
@@ -53,12 +61,31 @@ class DebisClient(
                 bodyText.contains("parola hatalı", ignoreCase = true)
         }
 
-        fun isCaptchaRequiredBody(bodyText: String): Boolean {
-            return bodyText.contains("captcha.php", ignoreCase = true) ||
-                bodyText.contains("name='kapca'", ignoreCase = true) ||
-                bodyText.contains("name=\"kapca\"", ignoreCase = true) ||
-                bodyText.contains("login-captcha", ignoreCase = true) ||
-                bodyText.contains("güvenlik kodu", ignoreCase = true)
+        fun extractKeycloakFormAction(html: String): String? {
+            for (pattern in listOf(KC_FORM_ACTION_PRIMARY_REGEX, KC_FORM_ACTION_FALLBACK_REGEX)) {
+                val matcher = pattern.matcher(html)
+                if (matcher.find()) {
+                    val raw = matcher.group(1)?.replace("&amp;", "&")?.trim()
+                    if (!raw.isNullOrBlank()) return raw
+                }
+            }
+            return null
+        }
+
+        fun extractCookiesMap(cookieHeaders: List<String>, into: MutableMap<String, String>) {
+            for (header in cookieHeaders) {
+                val part = header.substringBefore(";").trim()
+                val eqIdx = part.indexOf('=')
+                if (eqIdx <= 0) continue
+                val name = part.substring(0, eqIdx).trim()
+                val value = part.substring(eqIdx + 1).trim()
+                if (name.isBlank()) continue
+                if (header.contains("Max-Age=0", ignoreCase = true) || value.isEmpty()) {
+                    into.remove(name)
+                } else {
+                    into[name] = value
+                }
+            }
         }
 
         private const val GLOBALSIGN_GCC_R46_OV_TLS_CA_2025_PEM = """-----BEGIN CERTIFICATE-----
@@ -199,6 +226,29 @@ rkNz7Wn9gck=
             ?.takeIf { it.isNotBlank() }
     }
 
+    private fun resolveUrl(base: String, location: String): String {
+        return when {
+            location.startsWith("http://", ignoreCase = true) ||
+                location.startsWith("https://", ignoreCase = true) -> location
+            location.startsWith("/") -> "${base.trimEnd('/')}$location"
+            else -> "${base.trimEnd('/')}/$location"
+        }
+    }
+
+    private fun extractOrigin(urlString: String): String {
+        val parsed = urlString.toHttpUrlOrNull() ?: return urlString
+        val defaultPort = if (parsed.isHttps) 443 else 80
+        val portSuffix = if (parsed.port != defaultPort) ":${parsed.port}" else ""
+        return "${parsed.scheme}://${parsed.host}$portSuffix"
+    }
+
+    /**
+     * Authenticates against DEÜ OBS via official 4-step Keycloak OIDC SSO flow:
+     * 1. `GET /sso_login.php` -> captures `PHPSESSID` and Keycloak `Location`
+     * 2. `GET sso.deu.edu.tr:8443/.../auth` -> captures Keycloak cookies and `kc-form-login` action URL
+     * 3. `POST .../login-actions/authenticate` -> submits email & password, gets `302 -> sso_callback.php?code=...`
+     * 4. `GET /sso_callback.php?...` with `PHPSESSID` -> finalizes authenticated OBS session
+     */
     suspend fun login(usernameOrEmail: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val cleanUser = usernameOrEmail.substringBefore("@").trim()
@@ -217,280 +267,145 @@ rkNz7Wn9gck=
                 )
             }
 
-            val formBody = FormBody.Builder()
-                .add("mail", cleanUser)
-                .add("pass", password)
-                .add("mail_domain", mailDomain)
-                .build()
+            val ssoUsername = "$cleanUser$mailDomain"
 
-            val request = Request.Builder()
-                .url("$baseUrl/login.php")
-                .post(formBody)
-                .header("Referer", "$baseUrl/login.php")
-                .header("Origin", baseUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val activeCookie = extractLatestSessionCookie(response)
-                val location = response.header("Location").orEmpty()
-                val responseBody = decodeResponseBytes(response.body?.bytes() ?: ByteArray(0))
-
-                val isRedirectToApp = response.isRedirect &&
-                    location.isNotBlank() &&
-                    !location.contains("login.php", ignoreCase = true)
-
-                if (!response.isSuccessful && !response.isRedirect) {
-                    return@withContext Result.failure(
-                        IOException("OBS sunucusu geçici hata verdi (HTTP ${response.code}).")
-                    )
-                }
-
-                if (!isRedirectToApp && isExplicitInvalidCredentialsBody(responseBody)) {
-                    return@withContext Result.failure(
-                        IllegalArgumentException("OBS girişi başarısız: E-posta kullanıcı adı veya şifre hatalı.")
-                    )
-                }
-
-                if (!isRedirectToApp && isCaptchaRequiredBody(responseBody)) {
-                    return@withContext Result.failure(
-                        ObsCaptchaRequiredException("OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor.")
-                    )
-                }
-
-                if (!isRedirectToApp) {
-                    return@withContext Result.failure(
-                        IOException("OBS oturumu geçici olarak açılamadı (HTTP ${response.code}).")
-                    )
-                }
-
-                if (activeCookie.isNullOrBlank()) {
-                    return@withContext Result.failure(
-                        IOException("OBS oturum çerezi (PHPSESSID) alınamadı.")
-                    )
-                }
-
-                Result.success(activeCookie)
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun fetchCaptchaChallenge(): Result<ObsCaptchaChallenge> = withContext(Dispatchers.IO) {
-        try {
-            val loginReq = Request.Builder()
-                .url("$baseUrl/login.php")
+            // Step 1: GET /sso_login.php to obtain OBS PHPSESSID and OIDC auth redirect URL
+            val ssoInitReq = Request.Builder()
+                .url("$baseUrl$SSO_LOGIN_PATH")
                 .get()
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("User-Agent", USER_AGENT)
                 .build()
 
-            var preLoginCookie: String?
-            var captchaPath = "captcha.php"
+            val obsCookie: String
+            val ssoAuthUrl: String
 
-            client.newCall(loginReq).execute().use { loginResp ->
-                if (!loginResp.isSuccessful) {
+            client.newCall(ssoInitReq).execute().use { initResp ->
+                val rawCookie = extractLatestSessionCookie(initResp)
+                val rawLocation = initResp.header("Location").orEmpty()
+                if (!initResp.isRedirect || rawLocation.isBlank()) {
                     return@withContext Result.failure(
-                        IOException("OBS giriş sayfası alınamadı (HTTP ${loginResp.code}).")
+                        IOException("OBS SSO yönlendirmesi alınamadı (HTTP ${initResp.code}).")
                     )
                 }
-                preLoginCookie = extractLatestSessionCookie(loginResp)
-                val loginHtml = decodeResponseBytes(loginResp.body?.bytes() ?: ByteArray(0))
-                val matcher = CAPTCHA_SRC_REGEX.matcher(loginHtml)
-                if (matcher.find()) {
-                    val found = matcher.group(1)?.trim()
-                    if (!found.isNullOrBlank()) {
-                        captchaPath = found
-                    }
+                if (rawCookie.isNullOrBlank()) {
+                    return@withContext Result.failure(
+                        IOException("OBS oturum çerezi (PHPSESSID) alınamadı.")
+                    )
                 }
+                obsCookie = rawCookie
+                ssoAuthUrl = resolveUrl(baseUrl, rawLocation)
             }
 
-            val captchaUrl = when {
-                captchaPath.startsWith("http", ignoreCase = true) -> captchaPath
-                captchaPath.startsWith("/") -> "$baseUrl$captchaPath"
-                else -> "$baseUrl/$captchaPath"
-            }
+            val ssoOrigin = extractOrigin(ssoAuthUrl)
 
-            val captchaReqBuilder = Request.Builder()
-                .url(captchaUrl)
+            // Step 2: GET Keycloak auth page to obtain SSO cookies and authenticate form action URL
+            val ssoAuthReq = Request.Builder()
+                .url(ssoAuthUrl)
                 .get()
-                .header("Referer", "$baseUrl/login.php")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Referer", "$baseUrl/")
                 .header("User-Agent", USER_AGENT)
-            if (!preLoginCookie.isNullOrBlank()) {
-                captchaReqBuilder.header("Cookie", preLoginCookie!!)
-            }
+                .build()
 
-            client.newCall(captchaReqBuilder.build()).execute().use { captchaResp ->
-                if (!captchaResp.isSuccessful) {
+            val ssoCookies = mutableMapOf<String, String>()
+            val formActionUrl: String
+
+            client.newCall(ssoAuthReq).execute().use { authResp ->
+                if (!authResp.isSuccessful) {
                     return@withContext Result.failure(
-                        IOException("OBS güvenlik kodu görseli alınamadı (HTTP ${captchaResp.code}).")
+                        IOException("DEÜ SSO giriş sayfası alınamadı (HTTP ${authResp.code}).")
                     )
                 }
-                val activePreLoginCookie = extractLatestSessionCookie(captchaResp) ?: preLoginCookie
-                val imageBytes = captchaResp.body?.bytes() ?: ByteArray(0)
-                val contentType = captchaResp.header("Content-Type") ?: "image/png"
-
-                if (activePreLoginCookie.isNullOrBlank()) {
-                    return@withContext Result.failure(
-                        IOException("OBS ön oturum çerezi (PHPSESSID) alınamadı.")
+                extractCookiesMap(authResp.headers("Set-Cookie"), ssoCookies)
+                val authHtml = decodeResponseBytes(authResp.body?.bytes() ?: ByteArray(0))
+                val actionRaw = extractKeycloakFormAction(authHtml)
+                    ?: return@withContext Result.failure(
+                        IOException("DEÜ SSO giriş formu ayrıştırılamadı.")
                     )
-                }
-                if (imageBytes.isEmpty()) {
-                    return@withContext Result.failure(
-                        IOException("OBS güvenlik kodu görseli boş döndü.")
-                    )
-                }
-
-                Result.success(
-                    ObsCaptchaChallenge(
-                        preLoginCookie = activePreLoginCookie,
-                        imageBytes = imageBytes,
-                        contentType = contentType
-                    )
-                )
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun loginWithCaptcha(
-        usernameOrEmail: String,
-        password: String,
-        captchaCode: String,
-        preLoginCookie: String
-    ): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val cleanUser = usernameOrEmail.substringBefore("@").trim()
-            val domainPart = usernameOrEmail.substringAfter("@", "").trim()
-            val mailDomain = if (domainPart.equals("deu.edu.tr", ignoreCase = true)) {
-                "@deu.edu.tr"
-            } else {
-                "@ogr.deu.edu.tr"
+                formActionUrl = resolveUrl(ssoOrigin, actionRaw)
             }
 
-            if (cleanUser.isEmpty() || cleanUser.all { it.isDigit() }) {
-                return@withContext Result.failure(
-                    IllegalArgumentException(
-                        "OBS girişi için öğrenci numarası yerine öğrenci e-posta adresi (ad.soyad@ogr.deu.edu.tr) gereklidir."
-                    )
-                )
-            }
-
-            val trimmedCaptcha = captchaCode.trim()
-            if (trimmedCaptcha.isEmpty()) {
-                return@withContext Result.failure(
-                    ObsCaptchaRequiredException("OBS güvenlik kodu boş bırakılamaz.")
-                )
-            }
-
-            val trimmedCookie = preLoginCookie.trim()
-            if (trimmedCookie.isEmpty()) {
-                return@withContext Result.failure(
-                    IOException("OBS ön oturum çerezi (PHPSESSID) eksik.")
-                )
-            }
-
+            // Step 3: POST credentials to Keycloak authenticate endpoint
             val formBody = FormBody.Builder()
-                .add("mail", cleanUser)
-                .add("pass", password)
-                .add("mail_domain", mailDomain)
-                .add("kapca", trimmedCaptcha)
+                .add("username", ssoUsername)
+                .add("password", password)
+                .add("credentialId", "")
                 .build()
 
-            val request = Request.Builder()
-                .url("$baseUrl/login.php")
+            val postReqBuilder = Request.Builder()
+                .url(formActionUrl)
                 .post(formBody)
-                .header("Cookie", trimmedCookie)
-                .header("Referer", "$baseUrl/login.php")
-                .header("Origin", baseUrl)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Referer", ssoAuthUrl)
+                .header("Origin", ssoOrigin)
+                .header("User-Agent", USER_AGENT)
+
+            if (ssoCookies.isNotEmpty()) {
+                val cookieHeader = ssoCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                postReqBuilder.header("Cookie", cookieHeader)
+            }
+
+            val callbackUrl: String
+
+            client.newCall(postReqBuilder.build()).execute().use { postResp ->
+                val callbackLocation = postResp.header("Location").orEmpty()
+                if (!postResp.isSuccessful && !postResp.isRedirect) {
+                    return@withContext Result.failure(
+                        IOException("DEÜ SSO sunucusu geçici hata verdi (HTTP ${postResp.code}).")
+                    )
+                }
+                if (!postResp.isRedirect || callbackLocation.isBlank()) {
+                    val postBody = decodeResponseBytes(postResp.body?.bytes() ?: ByteArray(0))
+                    if (isExplicitInvalidCredentialsBody(postBody)) {
+                        return@withContext Result.failure(
+                            IllegalArgumentException("DEÜ SSO girişi başarısız: E-posta adresi veya şifre hatalı.")
+                        )
+                    }
+                    return@withContext Result.failure(
+                        IOException("DEÜ SSO oturumu geçici olarak açılamadı (HTTP ${postResp.code}).")
+                    )
+                }
+
+                val resolvedCallback = resolveUrl(baseUrl, callbackLocation)
+                if (!resolvedCallback.contains("sso_callback.php", ignoreCase = true) &&
+                    !resolvedCallback.contains("code=", ignoreCase = true)
+                ) {
+                    return@withContext Result.failure(
+                        IOException("DEÜ SSO dönüş bağlantısı alınamadı.")
+                    )
+                }
+                callbackUrl = resolvedCallback
+            }
+
+            // Step 4: GET /sso_callback.php with OBS PHPSESSID to finalize authenticated OBS session
+            val callbackReq = Request.Builder()
+                .url(callbackUrl)
+                .get()
+                .header("Cookie", obsCookie)
+                .header("Referer", "$ssoOrigin/")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("User-Agent", USER_AGENT)
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                val rotatedCookie = extractLatestSessionCookie(response)
-                val location = response.header("Location").orEmpty()
-                val responseBody = decodeResponseBytes(response.body?.bytes() ?: ByteArray(0))
-
-                val isRedirectToApp = response.isRedirect &&
-                    location.isNotBlank() &&
-                    !location.contains("login.php", ignoreCase = true)
-
-                if (!response.isSuccessful && !response.isRedirect) {
+            client.newCall(callbackReq).execute().use { cbResp ->
+                if (!cbResp.isSuccessful && !cbResp.isRedirect) {
                     return@withContext Result.failure(
-                        IOException("OBS sunucusu geçici hata verdi (HTTP ${response.code}).")
+                        IOException("OBS SSO dönüşü tamamlanamadı (HTTP ${cbResp.code}).")
                     )
                 }
-
-                if (!isRedirectToApp && isExplicitInvalidCredentialsBody(responseBody)) {
+                val cbLocation = cbResp.header("Location").orEmpty()
+                if (cbResp.isRedirect && cbLocation.contains("login.php", ignoreCase = true)) {
                     return@withContext Result.failure(
-                        IllegalArgumentException("OBS girişi başarısız: E-posta kullanıcı adı veya şifre hatalı.")
+                        IOException("OBS SSO oturumu doğrulanamadı (giriş sayfasına yönlendirildi).")
                     )
                 }
-
-                if (!isRedirectToApp && isCaptchaRequiredBody(responseBody)) {
-                    return@withContext Result.failure(
-                        ObsCaptchaRequiredException("OBS güvenlik kodu hatalı veya süresi doldu.")
-                    )
-                }
-
-                if (!isRedirectToApp) {
-                    return@withContext Result.failure(
-                        IOException("OBS oturumu geçici olarak açılamadı (HTTP ${response.code}).")
-                    )
-                }
-
-                val activeCookie = rotatedCookie ?: trimmedCookie
-                Result.success(activeCookie)
+                val finalObsCookie = extractLatestSessionCookie(cbResp) ?: obsCookie
+                Result.success(finalObsCookie)
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
-
-    private suspend fun loginWithCaptchaRetry(
-        loginIdentity: String,
-        password: String,
-        captchaHandler: ObsCaptchaInputHandler,
-        maxAttempts: Int = 12
-    ): Result<String> {
-        var lastError: Throwable? = null
-
-        for (attempt in 1..maxAttempts) {
-            val challengeResult = fetchCaptchaChallenge()
-            if (challengeResult.isFailure) {
-                lastError = challengeResult.exceptionOrNull()
-                delay(300)
-                continue
-            }
-
-            val challenge = challengeResult.getOrThrow()
-            val code = captchaHandler.requestCaptchaCode(challenge)?.trim()?.uppercase()
-            if (code.isNullOrBlank() || code.length != 5) {
-                lastError = ObsCaptchaRequiredException("OCR geçerli 5 haneli kod üretemedi (deneme $attempt).")
-                delay(200)
-                continue
-            }
-
-            val result = loginWithCaptcha(loginIdentity, password, code, challenge.preLoginCookie)
-            if (result.isSuccess) return result
-
-            lastError = result.exceptionOrNull()
-            val msg = lastError?.message.orEmpty().lowercase()
-
-            if (msg.contains("e-posta") || msg.contains("şifre") ||
-                msg.contains("kullanıcı adı") || msg.contains("parola")
-            ) {
-                return Result.failure(lastError ?: IOException("OBS kimlik bilgileri hatalı."))
-            }
-
-            delay(300)
-        }
-
-        return Result.failure(
-            lastError ?: ObsCaptchaRequiredException("OBS girişi $maxAttempts denemede tamamlanamadı.")
-        )
     }
 
     private suspend fun loadGradeIndexPage(cookie: String): String? = withContext(Dispatchers.IO) {
@@ -506,10 +421,16 @@ rkNz7Wn9gck=
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
                 val finalUrl = response.request.url.toString()
-                if (finalUrl.contains("login.php", ignoreCase = true)) return@withContext null
+                if (finalUrl.contains("login.php", ignoreCase = true) ||
+                    finalUrl.contains("sso_login.php", ignoreCase = true) ||
+                    finalUrl.contains("sso.deu.edu.tr", ignoreCase = true)
+                ) {
+                    return@withContext null
+                }
 
                 val html = decodeResponseBytes(response.body?.bytes() ?: ByteArray(0))
                 if (html.contains("local-login-form", ignoreCase = true) ||
+                    html.contains("kc-form-login", ignoreCase = true) ||
                     html.contains("name='mail'", ignoreCase = true) ||
                     html.contains("name=\"mail\"", ignoreCase = true)
                 ) {
@@ -532,8 +453,7 @@ rkNz7Wn9gck=
 
     suspend fun fetchAllCurrentTermGrades(
         account: SakaiAccount,
-        cachedCookie: String? = null,
-        captchaHandler: ObsCaptchaInputHandler? = null
+        cachedCookie: String? = null
     ): Result<Pair<String, List<CourseGrade>>> = withContext(Dispatchers.IO) {
         try {
             val loginIdentity = account.emailAddress?.takeIf { it.isNotBlank() } ?: account.username
@@ -542,11 +462,7 @@ rkNz7Wn9gck=
             var indexHtml = activeCookie?.let { loadGradeIndexPage(it) }
 
             if (indexHtml == null) {
-                val loginResult: Result<String> = if (captchaHandler != null) {
-                    loginWithCaptchaRetry(loginIdentity, account.password, captchaHandler)
-                } else {
-                    login(loginIdentity, account.password)
-                }
+                val loginResult = login(loginIdentity, account.password)
                 if (loginResult.isFailure) {
                     return@withContext Result.failure(
                         loginResult.exceptionOrNull() ?: IOException("OBS girişi başarısız.")

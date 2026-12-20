@@ -35,9 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tr.edu.deu.sakainotifier.data.api.AuthResult
 import tr.edu.deu.sakainotifier.data.api.DebisClient
-import tr.edu.deu.sakainotifier.data.api.DefaultObsCaptchaInputHandler
 import tr.edu.deu.sakainotifier.data.api.DeuWebmailClient
-import tr.edu.deu.sakainotifier.data.api.ObsCaptchaRequiredException
 import tr.edu.deu.sakainotifier.data.api.WebmailTestResult
 import tr.edu.deu.sakainotifier.data.api.SakaiApiClient
 import tr.edu.deu.sakainotifier.data.api.SakaiAuthClient
@@ -83,7 +81,6 @@ fun MainScreen(
     val apiClient = remember { SakaiApiClient(authClient) }
     val webmailClient = remember { DeuWebmailClient() }
     val debisClient = remember { DebisClient() }
-    val obsCaptchaHandler = remember { DefaultObsCaptchaInputHandler() }
 
     var registeredAccounts by remember { mutableStateOf(securePrefs.getAccounts()) }
     var editingAccountUsername by remember { mutableStateOf<String?>(null) }
@@ -136,7 +133,7 @@ fun MainScreen(
                         securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
                         debisGradeStateManager.saveSessionCookie(acc.username, null)
                     }
-                val res = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie, captchaHandler = obsCaptchaHandler)
+                val res = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
                 if (res.isSuccess) {
                     securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                     val (activeCookie, freshGrades) = res.getOrThrow()
@@ -159,12 +156,7 @@ fun MainScreen(
                         }
                     }
                 } else {
-                    val err = res.exceptionOrNull()
-                    if (err is ObsCaptchaRequiredException) {
-                        securePrefs.saveObsSessionCookie(acc.username, null)
-                        debisGradeStateManager.saveSessionCookie(acc.username, null)
-                    }
-                    lastErrorMsg = err?.message
+                    lastErrorMsg = res.exceptionOrNull()?.message
                 }
             }
 
@@ -1460,7 +1452,7 @@ fun MainScreen(
                                                             securePrefs.saveObsSessionCookie(acc.username, legacyCookie)
                                                             debisGradeStateManager.saveSessionCookie(acc.username, null)
                                                         }
-                                                    val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie, captchaHandler = obsCaptchaHandler)
+                                                    val debisRes = debisClient.fetchAllCurrentTermGrades(acc, cachedCookie)
                                                     if (debisRes.isSuccess) {
                                                         securePrefs.clearAuthFailureNotified(acc.username, "OBS")
                                                         val (activeCookie, freshGrades) = debisRes.getOrThrow()
@@ -1490,12 +1482,7 @@ fun MainScreen(
                                                             parts.add("notlar: ders bulunamadı")
                                                         }
                                                     } else {
-                                                        val obsEx = debisRes.exceptionOrNull()
-                                                        if (obsEx is ObsCaptchaRequiredException) {
-                                                            securePrefs.saveObsSessionCookie(acc.username, null)
-                                                            debisGradeStateManager.saveSessionCookie(acc.username, null)
-                                                        }
-                                                        val gErr = obsEx?.message?.take(80) ?: "Bağlantı hatası"
+                                                        val gErr = debisRes.exceptionOrNull()?.message?.take(80) ?: "Bağlantı hatası"
                                                         parts.add("OBS: ⚠️ $gErr")
                                                     }
                                                 } else if (isGradeMonitoringActive) {

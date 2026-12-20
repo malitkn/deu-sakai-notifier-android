@@ -171,6 +171,17 @@ Bu belge, **DEU Sakai Notifier Android** (`deu-sakai-notifier-android`) projesin
   * *Doğrudan UI Diyaloğu Eklemek:* Kullanıcının diyalog/giriş arayüzünü kendisinin tasarlamak istemesi nedeniyle UI katmanı kasıtlı olarak dışarıda bırakılmıştır.
 * **Etkilenen Kapsam:** `ObsCaptchaInputHandler.kt`, `DebisClient.kt`, `MainScreen.kt`, `AuthSessionHandlingTest.kt`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
 
+### [DEC-020] OBS İçin Resmi DEÜ Keycloak OIDC SSO Girişine Geçiş ve CAPTCHA/OCR Katmanının Kaldırılması
+* **Tarih:** 2026-12-20
+* **Karar:**
+  1. `obs.deu.edu.tr/login.php` yerel giriş formuna eklenen güvenlik kodu (`captcha.php` / `kapca`) yerine, OBS'nin kendi sunduğu resmi **DEÜ SSO (Keycloak OIDC)** akışı kullanılmaya başlanmıştır: `GET /sso_login.php` → `GET https://sso.deu.edu.tr:8443/realms/dokuzeylul/protocol/openid-connect/auth` → `POST .../login-actions/authenticate` → `GET /sso_callback.php`.
+  2. Tüm CAPTCHA/OCR dosyaları (`CaptchaImagePreprocessor.kt`, `CaptchaOcrReader.kt`, `ObsCaptchaInputHandler.kt`) ve ML Kit / Fragment Gradle bağımlılıkları tamamen kaldırılmıştır.
+  3. `DebisClient.buildDefaultObsHttpClient()` içindeki `GlobalSign GCC R46 OV TLS CA 2025` ve `GlobalSign Root R46` ara sertifikaları `sso.deu.edu.tr:8443` (`*.deu.edu.tr`) için de tam PKI doğrulaması sağlar.
+* **Gerekçe:** Resmi Keycloak OIDC SSO akışı CAPTCHA gerektirmeden arka planda güvenli ve tam otomatik oturum açmaya olanak tanır; gereksiz ML Kit APK boyut artışını ve kararsız OCR bağımlılıklarını ortadan kaldırır.
+* **Değerlendirilen Alternatifler & Seçilmeme Sebepleri:**
+  * *Yerel `login.php` + OCR/CAPTCHA:* DEÜ'nün resmi SSO akışı varken yerel formdaki CAPTCHA ile uğraşmak gereksiz ve kırılgan olduğu için kaldırılmıştır.
+* **Etkilenen Kapsam:** `DebisClient.kt`, `SyncCoordinator.kt`, `MainScreen.kt`, `app/build.gradle.kts`, `AuthSessionHandlingTest.kt`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`.
+
 
 
 
