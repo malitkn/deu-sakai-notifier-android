@@ -18,11 +18,10 @@ object WorkScheduler {
      * Enforces minimum 20 minutes (1200 seconds) to prevent server overload.
      */
     fun schedule(context: Context, intervalMinutes: Int, forceUpdate: Boolean = false) {
-        val validatedInterval = if (intervalMinutes < SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES) {
-            SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES
-        } else {
-            intervalMinutes
-        }
+        val validatedInterval = intervalMinutes.coerceIn(
+            SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES,
+            SecurePreferencesManager.MAX_POLL_INTERVAL_MINUTES
+        )
 
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)

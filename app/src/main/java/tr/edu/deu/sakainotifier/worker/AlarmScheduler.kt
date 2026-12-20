@@ -20,14 +20,13 @@ object AlarmScheduler {
      * and Xiaomi MIUI / HyperOS.
      */
     fun scheduleNext(context: Context, intervalMinutes: Int) {
-        val validatedInterval = if (intervalMinutes < SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES) {
-            SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES
-        } else {
-            intervalMinutes
-        }
+        val validatedInterval = intervalMinutes.coerceIn(
+            SecurePreferencesManager.MIN_POLL_INTERVAL_MINUTES,
+            SecurePreferencesManager.MAX_POLL_INTERVAL_MINUTES
+        )
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        var triggerAtMillis = System.currentTimeMillis() + (validatedInterval * 60 * 1000L)
+        var triggerAtMillis = System.currentTimeMillis() + (validatedInterval.toLong() * 60L * 1000L)
 
         val securePrefs = SecurePreferencesManager(context)
 

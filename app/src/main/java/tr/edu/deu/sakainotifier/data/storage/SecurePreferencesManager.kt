@@ -70,8 +70,9 @@ class SecurePreferencesManager(context: Context) {
         private const val AUTH_FAIL_COOLDOWN_MS = 12 * 60 * 60 * 1000L // 12 hours
         const val AUTH_FAIL_CONSECUTIVE_THRESHOLD = 2
 
-        // ENFORCED ARCHITECTURAL MINIMUM: 20 Minutes
+        // ENFORCED ARCHITECTURAL MINIMUM: 20 Minutes, MAXIMUM: 24 Hours (1440 Minutes)
         const val MIN_POLL_INTERVAL_MINUTES = 20
+        const val MAX_POLL_INTERVAL_MINUTES = 24 * 60
         const val DEFAULT_POLL_INTERVAL_MINUTES = 20
         const val DEFAULT_NIGHT_QUIET_HOURS = true
     }
@@ -87,11 +88,11 @@ class SecurePreferencesManager(context: Context) {
     var pollIntervalMinutes: Int
         get() {
             val saved = prefs.getInt(KEY_POLL_INTERVAL, DEFAULT_POLL_INTERVAL_MINUTES)
-            // Enforce minimum 20 minutes under all circumstances
-            return if (saved < MIN_POLL_INTERVAL_MINUTES) MIN_POLL_INTERVAL_MINUTES else saved
+            // Enforce [20 minutes, 24 hours] bounds under all circumstances
+            return saved.coerceIn(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
         }
         set(value) {
-            val validated = if (value < MIN_POLL_INTERVAL_MINUTES) MIN_POLL_INTERVAL_MINUTES else value
+            val validated = value.coerceIn(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
             prefs.edit().putInt(KEY_POLL_INTERVAL, validated).apply()
         }
 
