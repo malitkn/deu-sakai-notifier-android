@@ -1,5 +1,6 @@
 package tr.edu.deu.sakainotifier.data.captcha
 
+import android.graphics.Bitmap
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -12,36 +13,62 @@ import kotlin.coroutines.resumeWithException
 
 class CaptchaOcrReader {
 
-    // Lazy: Unit testlerde (JVM) sınıf oluşturulurken ML Kit başlatılmasın
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
     suspend fun readCaptcha(imageBytes: ByteArray): String = withContext(Dispatchers.Default) {
-        val cleanBitmap = CaptchaImagePreprocessor.preprocessToOcrBitmap(imageBytes)
-            ?: return@withContext ""
+        val processed = try {
+            CaptchaImagePreprocessor.preprocess(imageBytes)
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext ""
+
+        val candidates = mutableListOf<String>()
 
         try {
-            val inputImage = InputImage.fromBitmap(cleanBitmap, 0)
-            val result = recognizer.process(inputImage).awaitTask()
+            val t = normalize(recognize(processed.montageBitmap))
+            if (t.isNotEmpty()) candidates += t
+        } catch (_: Exception) {}
+        try {
+            val t = normalize(recognize(processed.cleanBitmap))
+            if (t.isNotEmpty()) candidates += t
+        } catch (_: Exception) {}
 
-            result.text
-                .uppercase()
-                .replace(Regex("[^A-Z0-9]"), "")
-        } catch (e: Exception) {
-            ""
+        candidates.firstOrNull { it.length == 5 }?.let { return@withContext it }
+
+        if (processed.charBitmaps.size == 5) {
+            val sb = StringBuilder()
+            for (b in processed.charBitmaps) {
+                val t = try { normalize(recognize(b)) } catch (_: Exception) { "" }
+                if (t.isNotEmpty()) sb.append(t[0])
+            }
+            if (sb.length == 5) return@withContext sb.toString()
         }
+
+        candidates.filter { it.length in 4..6 }.maxByOrNull { it.length } ?: ""
     }
 
+    private suspend fun recognize(bitmap: Bitmap): String {
+        val input = InputImage.fromBitmap(bitmap, 0)
+        val res = recognizer.process(input).awaitTask()
+        val sb = StringBuilder()
+        for (block in res.textBlocks) {
+            for (line in block.lines) {
+                for (el in line.elements) {
+                    sb.append(el.text)
+                }
+            }
+        }
+        return if (sb.isNotEmpty()) sb.toString() else res.text
+    }
+
+    private fun normalize(raw: String): String =
+        raw.uppercase().replace(Regex("[^A-Z0-9]"), "")
+
     private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
-        addOnSuccessListener { value ->
-            if (cont.isActive) cont.resume(value)
-        }
-        addOnFailureListener { exception ->
-            if (cont.isActive) cont.resumeWithException(exception)
-        }
-        addOnCanceledListener {
-            if (cont.isActive) cont.cancel()
-        }
+        addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+        addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+        addOnCanceledListener { if (cont.isActive) cont.cancel() }
     }
 }

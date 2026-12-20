@@ -1,6 +1,7 @@
 package tr.edu.deu.sakainotifier.data.api
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -23,17 +24,10 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-/**
- * Thrown when OBS `login.php` requires a visual CAPTCHA (`captcha.php` / `kapca`)
- * rather than failing due to invalid credentials or a transient server error.
- */
 class ObsCaptchaRequiredException(
     message: String = "OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor."
 ) : IOException(message)
 
-/**
- * Handles automatic HTTP authentication and AJAX grade retrieval for DEÜ OBS (`https://obs.deu.edu.tr`).
- */
 class DebisClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val client: OkHttpClient = buildDefaultObsHttpClient()
@@ -67,8 +61,6 @@ class DebisClient(
                 bodyText.contains("güvenlik kodu", ignoreCase = true)
         }
 
-        // GlobalSign GCC R46 OV TLS CA 2025 (Intermediate 1 for *.deu.edu.tr issued 2026-11-10)
-        // Included because obs.deu.edu.tr omits this intermediate in its TLS handshake chain.
         private const val GLOBALSIGN_GCC_R46_OV_TLS_CA_2025_PEM = """-----BEGIN CERTIFICATE-----
 MIIFfDCCA2SgAwIBAgIRAIRDWJCDb2c5QYLLnJpdyZ8wDQYJKoZIhvcNAQELBQAw
 RjELMAkGA1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExHDAaBgNV
@@ -102,7 +94,6 @@ yqjTOQyCNHaSlmGjdiOvhJ8y1PiazHnuvWBx6z+7JJF2ukqqfjlSARwyfkfnRUIY
 la7ZYEqcc56eoPAiElhvrg==
 -----END CERTIFICATE-----"""
 
-        // GlobalSign Root R46 (Intermediate 2 cross-signed by GlobalSign Root CA - R3)
         private const val GLOBALSIGN_ROOT_R46_PEM = """-----BEGIN CERTIFICATE-----
 MIIFRDCCBCygAwIBAgIQdai62Hj4rzBfct0cEUDfOjANBgkqhkiG9w0BAQwFADBM
 MSAwHgYDVQQLExdHbG9iYWxTaWduIFJvb3QgQ0EgLSBSMzETMBEGA1UEChMKR2xv
@@ -135,11 +126,6 @@ XNcnTUTZKEtY6xJExiC+5IHDjdnWz/V2d8MkQx+o7TPbwgF/SVcYcp0GPJG6RkLD
 rkNz7Wn9gck=
 -----END CERTIFICATE-----"""
 
-        /**
-         * Builds an OkHttpClient that trusts all system root CAs plus DEÜ's official
-         * GlobalSign R46 intermediate CAs (`GlobalSign GCC R46 OV TLS CA 2025` & `GlobalSign Root R46`),
-         * fixing `CertPathValidatorException` on `obs.deu.edu.tr` without disabling TLS verification.
-         */
         fun buildDefaultObsHttpClient(): OkHttpClient {
             val builder = OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
@@ -179,17 +165,12 @@ rkNz7Wn9gck=
                 }
                 builder.sslSocketFactory(sslContext.socketFactory, trustManager)
             } catch (_: Exception) {
-                // Fall back to platform default TLS stack if keystore initialization is unavailable
             }
 
             return builder.build()
         }
     }
 
-    /**
-     * Decodes raw HTTP response bytes using strict UTF-8 first, falling back to ISO-8859-9
-     * (used by OBS HTML endpoints) if malformed UTF-8 sequences are encountered.
-     */
     private fun decodeResponseBytes(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
         return try {
@@ -209,7 +190,6 @@ rkNz7Wn9gck=
             responsesOldestFirst.add(current)
             current = current.priorResponse
         }
-        // OBS login.php emits pre-login PHPSESSID first, then regenerated authenticated PHPSESSID last.
         return responsesOldestFirst
             .asReversed()
             .flatMap { it.headers("Set-Cookie") }
@@ -219,10 +199,6 @@ rkNz7Wn9gck=
             ?.takeIf { it.isNotBlank() }
     }
 
-    /**
-     * Authenticates automatically against `POST https://obs.deu.edu.tr/login.php` without CAPTCHA.
-     * Requires the student's mail username (e.g. `ad.soyad@ogr.deu.edu.tr`), NOT a numeric student ID.
-     */
     suspend fun login(usernameOrEmail: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val cleanUser = usernameOrEmail.substringBefore("@").trim()
@@ -301,10 +277,6 @@ rkNz7Wn9gck=
         }
     }
 
-    /**
-     * Fetches `GET /login.php`, captures the pre-login `PHPSESSID` cookie, and downloads
-     * the matching `captcha.php` image bytes so a UI layer can display it to the user.
-     */
     suspend fun fetchCaptchaChallenge(): Result<ObsCaptchaChallenge> = withContext(Dispatchers.IO) {
         try {
             val loginReq = Request.Builder()
@@ -383,10 +355,6 @@ rkNz7Wn9gck=
         }
     }
 
-    /**
-     * Submits `POST /login.php` with the user-entered `kapca` security code and the matching
-     * `preLoginCookie` from [fetchCaptchaChallenge]. Returns the authenticated `PHPSESSID` cookie.
-     */
     suspend fun loginWithCaptcha(
         usernameOrEmail: String,
         password: String,
@@ -481,10 +449,50 @@ rkNz7Wn9gck=
         }
     }
 
-    /**
-     * Loads the grade viewing page to verify session permissions (required by OBS before AJAX calls)
-     * and returns its HTML if authenticated, or null if the session is expired/invalid.
-     */
+    private suspend fun loginWithCaptchaRetry(
+        loginIdentity: String,
+        password: String,
+        captchaHandler: ObsCaptchaInputHandler,
+        maxAttempts: Int = 12
+    ): Result<String> {
+        var lastError: Throwable? = null
+
+        for (attempt in 1..maxAttempts) {
+            val challengeResult = fetchCaptchaChallenge()
+            if (challengeResult.isFailure) {
+                lastError = challengeResult.exceptionOrNull()
+                delay(300)
+                continue
+            }
+
+            val challenge = challengeResult.getOrThrow()
+            val code = captchaHandler.requestCaptchaCode(challenge)?.trim()?.uppercase()
+            if (code.isNullOrBlank() || code.length != 5) {
+                lastError = ObsCaptchaRequiredException("OCR geçerli 5 haneli kod üretemedi (deneme $attempt).")
+                delay(200)
+                continue
+            }
+
+            val result = loginWithCaptcha(loginIdentity, password, code, challenge.preLoginCookie)
+            if (result.isSuccess) return result
+
+            lastError = result.exceptionOrNull()
+            val msg = lastError?.message.orEmpty().lowercase()
+
+            if (msg.contains("e-posta") || msg.contains("şifre") ||
+                msg.contains("kullanıcı adı") || msg.contains("parola")
+            ) {
+                return Result.failure(lastError ?: IOException("OBS kimlik bilgileri hatalı."))
+            }
+
+            delay(300)
+        }
+
+        return Result.failure(
+            lastError ?: ObsCaptchaRequiredException("OBS girişi $maxAttempts denemede tamamlanamadı.")
+        )
+    }
+
     private suspend fun loadGradeIndexPage(cookie: String): String? = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
@@ -522,11 +530,6 @@ rkNz7Wn9gck=
         }
     }
 
-    /**
-     * Fetches all courses and their grade tables for the latest active semester on OBS.
-     * Reuses `cachedCookie` if still valid, otherwise automatically logs in using `account` credentials.
-     * Returns `(activeSessionCookie, courseGrades)` on success.
-     */
     suspend fun fetchAllCurrentTermGrades(
         account: SakaiAccount,
         cachedCookie: String? = null,
@@ -539,21 +542,8 @@ rkNz7Wn9gck=
             var indexHtml = activeCookie?.let { loadGradeIndexPage(it) }
 
             if (indexHtml == null) {
-                val loginResult = if (captchaHandler != null) {
-                    val challengeResult = fetchCaptchaChallenge()
-                    if (challengeResult.isFailure) {
-                        return@withContext Result.failure(
-                            challengeResult.exceptionOrNull() ?: IOException("OBS güvenlik kodu alınamadı.")
-                        )
-                    }
-                    val challenge = challengeResult.getOrThrow()
-                    val enteredCode = captchaHandler.requestCaptchaCode(challenge)?.trim()
-                    if (enteredCode.isNullOrBlank()) {
-                        return@withContext Result.failure(
-                            ObsCaptchaRequiredException("OBS girişi güvenlik kodu (CAPTCHA) gerektiriyor.")
-                        )
-                    }
-                    loginWithCaptcha(loginIdentity, account.password, enteredCode, challenge.preLoginCookie)
+                val loginResult: Result<String> = if (captchaHandler != null) {
+                    loginWithCaptchaRetry(loginIdentity, account.password, captchaHandler)
                 } else {
                     login(loginIdentity, account.password)
                 }
@@ -574,7 +564,6 @@ rkNz7Wn9gck=
             val gradePageUrl = "$baseUrl$GRADE_PAGE_PATH"
             val ajaxUrl = "$baseUrl$GRADE_AJAX_PATH"
 
-            // 1. Fetch courses JSON for the active semester
             val coursesForm = FormBody.Builder()
                 .add("islem", "dersgetir")
                 .add("donem", activeTermId)
@@ -602,7 +591,6 @@ rkNz7Wn9gck=
             val courseOptions = DebisParser.parseCourseOptionsJson(coursesJson, activeTermId)
             val freshGrades = mutableListOf<CourseGrade>()
 
-            // 2. Fetch grade details table for each course
             for (option in courseOptions) {
                 val gradeForm = FormBody.Builder()
                     .add("islem", "notgetir")
@@ -628,7 +616,6 @@ rkNz7Wn9gck=
                         }
                     }
                 } catch (_: Exception) {
-                    // Continue fetching remaining courses if one course call fails transiently
                 }
             }
 
